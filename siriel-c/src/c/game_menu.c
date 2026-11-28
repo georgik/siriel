@@ -3,10 +3,9 @@
  *                 RUN-LOOP STATES (the GAME.INC procedures driven by
  *                 SI35.PAS engine_step states 12/24/30/40/41/13).
  *
- * This is Phase D-2 of the C-C engine.  It ports, line by line from
- * src/pascal/GAME.INC (with the menu primitives from JXMENU.PAS and the
- * text object from JXEFEKT.PAS), the step-able routines the run loop hands
- * off to:
+ * It ports, line by line from src/pascal/GAME.INC (with the menu
+ * primitives from JXMENU.PAS and the text object from JXEFEKT.PAS), the
+ * step-able routines the run loop hands off to:
  *
  *   State 12  select_level_init / select_level_step   (level selector)
  *   State 24  password_init / password_step           (password prompt)
@@ -18,14 +17,11 @@
  *   + linew / linew2 / scroll_text_init / scroll_text_step (helpers)
  *
  * The real raster engine (JxGRAF print_normal / printc / printx2, the
- * TPrint napis/napis2 objects, the old_frame box, sound) is NOT ported yet.
- * Per the migration strategy ("it is OK to be not 100% correct/matching --
- * that mattered only in low-level functions; get C-C running, then finetune")
- * these are rendered with the tiny 5x7 bitmap font in fb_draw.h (plus a
- * block-cursor box) instead.  The menu STRUCTURE -- items, positions, DOS key
- * words, navigation rules, wrap-around, and every state transition in
- * SI35.PAS engine_step -- is a faithful translation, so the observable menu
- * behaviour matches the original.
+ * TPrint napis/napis2 objects, the old_frame box, sound) is NOT ported
+ * yet, so menu text is rendered with the tiny 5x7 bitmap font in
+ * fb_draw.h (plus a block-cursor box).  The menu STRUCTURE -- items,
+ * positions, DOS key words, navigation rules, wrap-around, and every
+ * state transition in SI35.PAS engine_step -- matches the original.
  *
  * The menu state lives in the SAME globals the engine observes (siriel.h):
  *   levely^, g_ja, g_cfg (msg[]/scroll_sub/g_cfg.zvukovy_subor), g_level_dat,
@@ -36,6 +32,7 @@
 #include <stdlib.h>
 #include "siriel.h"
 #include "fb_draw.h"
+#include "sound.h"   /* SMIX/P$JXZVUK re-implementation (sound.c) */
 
 /* Screen geometry (the 640x480 framebuffer the host reads). */
 #define FBW  640
@@ -46,11 +43,9 @@
  * kkey2 read inside choice_step / select_level_step / password_step / ... */
 unsigned short engine_last_key(void);
 
-/* SOUND STUBS -- per migration strategy, sound is redirected to no-ops.
- * These mirror engine.c's static stubs (file-local, so no link clash). */
-static void pust(int snd)   { (void)snd; }
-static void reload_sound(int f, const char *p, int s)
-{ (void)f; (void)p; (void)s; }
+/* Sound: engine.c and game_menu.c previously each defined file-local no-op
+ * stubs.  They now call the shared re-implementation in sound.c (pust,
+ * reload_sound, Initsbx, LoadSounds, ...). */
 
 /* clear_key_buffer -- the C host owns the keyboard (pending_key is consumed
  * once per engine_step and cleared), so there is nothing left to drain. */
@@ -525,9 +520,13 @@ void info_init(void)
     /* Info: credits block */
     fb_vstr(0, 160, "Info:", 14, 0);
     fb_vstr(0, 180, "Juraj Michlek", 14, 0);
+    fb_vstr(0, 200, "e-mail: georgi@post.sk", 9, 0);
+    fb_vstr(0, 220, "http://www.geocities.com/Area51/Stargate/3929", 11, 0);
+    fb_vstr(0, 235, "Greetings: Oozy, RAMbo, TRAMP, Misu, Expa", 15, 0);
+    fb_vstr(0, 248, "Paradion, Mumo, K", 15, 0);
 
     /* reload_sound(3,...,snd_acces); pust(3); linew(); */
-    reload_sound(3, g_cfg.zvukovy_subor, 3);
+    reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_acces);
     pust(3);
     linew();
 
@@ -609,7 +608,7 @@ void show_hi_score_init(void)
     }
 
     /* reload_sound(3,...,snd_acces); pust(3); clear_key_buffer; */
-    reload_sound(3, g_cfg.zvukovy_subor, 3);
+    reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_acces);
     pust(3);
 
     /* Mirrors SI35.PAS: `if not hs_started then show_hi_score_init;
@@ -777,7 +776,7 @@ void password_step(void)
                     cat3(TX(g_ja, 19), TX(g_ja, 16), " !", msg, sizeof(msg));
                     /* napis2.print_col(0,440,msg,12) -- 'Incorrect password !' */
                     tprint_draw(msg, 0, 440, 12, 2, 2, 0, 1, 0);
-                    reload_sound(3, g_cfg.zvukovy_subor, 21);
+                    reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_strata);
                     pust(3);
                 }
             }
@@ -875,18 +874,21 @@ void select_level_step(void)
     if (k != 0) {
         clear_key_buffer_local();
 
-        /* navigate up/down, wrapping around the list */
+        /* navigate up/down, wrapping around the list.  jxmenu plays
+           pust(0) (snd_credit) on each move. */
         if (k == 0x4800 || k == 0x4b00 || k == 0x4838 || k == 0x4b34 || k == 0x4a2d) {
             if (sl_f > 1) {
-                sl_f--;
+                sl_f--; pust(0);
             } else if (sl_menu->pocet <= sl_menu->roll) {
                 sl_f = sl_menu->pocet;   /* wrap to last */
+                pust(0);
             }
         } else if (k == 0x5000 || k == 0x4d00 || k == 0x5032 || k == 0x4d36 || k == 0x4e2b) {
             if (sl_f < sl_menu->pocet) {
-                sl_f++;
+                sl_f++; pust(0);
             } else if (sl_menu->pocet <= sl_menu->roll) {
                 sl_f = 1;                /* wrap to first */
+                pust(0);
             }
         }
 
@@ -894,12 +896,14 @@ void select_level_step(void)
         for (ff = 1; ff <= (int)sl_menu->pocet; ff++)
             if (k == sl_menu->dat[ff].k) sl_f = (unsigned short)ff;
 
-        /* commit on Enter / Space / ESC */
+        /* commit on Enter / Space / ESC.  jxmenu plays pust(1) (snd_zober)
+           on selection. */
         if ((k == 0x1c0d) || (k == 0x3920) || (k == 0x011b)) {
             if (k == 0x011b) sl_result = 0;             /* ESC */
             else if (sl_f < sl_menu->pocet) sl_result = (unsigned char)sl_f;  /* level */
             else sl_result = 0;                          /* BACK chosen */
             sl_done = 1;
+            pust(1);
         }
     }
 }
@@ -965,7 +969,7 @@ void quit_confirm_init(void)
      * frames after a menu opens (PASCAL draws it here).  NOT present in the
      * C-C engine (no real-time palette-brightening API), and the level
      * selector omits it too -- so it is intentionally skipped here to stay
-     * faithful to the working C pattern.  The GLIST frame decoration itself
+     * consistent with the working C pattern.  The GLIST frame decoration itself
      * (the box border + interior fill) IS reproduced, which is the visual
      * difference the "properly decorated" request targets. */
 }
@@ -991,22 +995,25 @@ void quit_confirm_step(void)
     if (k != 0) {
         clear_key_buffer_local();
 
-        /* navigate the 2-item menu, wrapping between Yes and No */
+        /* navigate the 2-item menu, wrapping between Yes and No.  jxmenu
+           plays pust(0) (snd_credit) on each move. */
         if (k == 0x4800 || k == 0x4b00 || k == 0x4838 || k == 0x4b34 || k == 0x4a2d) {
-            if (quit_f > 1) quit_f--;
-            else if (quit_menu->pocet <= quit_menu->roll) quit_f = quit_menu->pocet;
+            if (quit_f > 1) { quit_f--; pust(0); }
+            else if (quit_menu->pocet <= quit_menu->roll) { quit_f = quit_menu->pocet; pust(0); }
         } else if (k == 0x5000 || k == 0x4d00 || k == 0x5032 || k == 0x4d36 || k == 0x4e2b) {
-            if (quit_f < quit_menu->pocet) quit_f++;
-            else if (quit_menu->pocet <= quit_menu->roll) quit_f = 1;
+            if (quit_f < quit_menu->pocet) { quit_f++; pust(0); }
+            else if (quit_menu->pocet <= quit_menu->roll) { quit_f = 1; pust(0); }
         }
 
-        /* commit */
+        /* commit.  jxmenu plays pust(1) (snd_zober) on selection. */
         if (k == 0x011b) {
             quit_result = 2;             /* ESC -> continue playing */
             quit_done = 1;
+            pust(1);
         } else if (k == 0x1c0d || k == 0x3920) {
             quit_result = quit_f;        /* 1=Yes(quit), 2=No(continue) */
             quit_done = 1;
+            pust(1);
         }
     }
 }
@@ -1059,19 +1066,17 @@ void info_reset(void)          { info_started = 0; info_done = 0; scroll_done = 
 void hi_score_reset(void)      { hs_started = 0; hs_done = 0; }
 void quit_confirm_reset(void)  { quit_init = 0; quit_done = 0; quit_result = 2; }
 /* ===================================================================== */
-/* Phase 9: inventory / pause overlay (MENU35.INC menu_init/menu_step)   */
+/* inventory / pause overlay (MENU35.INC menu_init/menu_step)         */
 /*         + item-activation [TEXT] dialog (pouzi_predmet_init/step)    */
 /*                                                                     */
-/* Faithful port of src/pascal/MENU35.INC.  The overlay is painted once */
+/* Port of src/pascal/MENU35.INC.  The overlay is painted once        */
 /* by menu_init() and advanced per engine_step by menu_step() (the     */
 /* blocking vyber_jxmenu() call is split).  The item-activation [TEXT]  */
 /* dialog is the step-able pouzi_predmet(), driven by engine_step       */
 /* es_state=23 via the pp_pending flag.  Text rendering uses the tiny   */
 /* 5x7 font (fb_vstr_nobg, mirroring print_normal); the old_frame box   */
 /* is cc_draw_menu_frame() (port of old_frame.draw).  Engine-specific   */
-/* side effects (sound / palette / map transfer) are stubs per the      */
-/* migration strategy ("it is OK to be not 100% correct in the         */
-/* low-level functions").                                               */
+/* side effects (sound / palette / map transfer) are stubs.             */
 /* ===================================================================== */
 
 /* ---- MENU35.INC file-scope state (palette_speed, text_y, text_x, ...)  */
@@ -1545,7 +1550,7 @@ void pouzi_predmet_step(void)
                 found = 1;
                 mov_part_c(sx, sc, sizeof(sc), &por);
                 switch (cis) {
-                case 1: reload_sound(3, g_cfg.zvukovy_subor, 3); pust(3); break;
+                case 1: reload_sound(3, g_cfg.zvukovy_subor, sc); pust(3); break;
                 case 2: { char ani[160]; snprintf(ani, sizeof(ani),">%s", sc); play_ani_local(ani); write_palette_local(0,256); redraw_local(1);
                         increase_palette_local(0, 255, m_palette_speed); m_tma = 1; break; }
                 case 3: cls_local(); break;
@@ -1768,7 +1773,7 @@ void menu_init(void)
            menu_init() runs use_vec(mov) HERE to apply the object's effect
            immediately (a teleport moves the avatar, a door finishes the level,
            a mechanism reveals/hides something, an add-life object adds a life).
-           cc_use_vec() is the faithful port of that LOAD235.PAS use_vec(). */
+           cc_use_vec() is the port of that LOAD235.PAS use_vec(). */
         cc_use_vec(g_mov);
         inv_direct_done = 1;
         return;
@@ -1856,13 +1861,14 @@ void menu_step(void)
     /* normal_jxmenu(inv_f, ...) -- unhighlight the old selection */
     normal_jxmenu(inv_f, g_inv_menu);
 
-    /* navigate up/down, wrapping when the menu is short */
+    /* navigate up/down, wrapping when the menu is short.  jxmenu plays
+       pust(0) (snd_credit) on each move. */
     if (k == 0x4800 || k == 0x4b00 || k == 0x4838 || k == 0x4b34 || k == 0x4a2d) {
-        if (inv_f > 1) inv_f--;
-        else if (g_inv_menu->pocet <= g_inv_menu->roll) inv_f = g_inv_menu->pocet;
+        if (inv_f > 1) { inv_f--; pust(0); }
+        else if (g_inv_menu->pocet <= g_inv_menu->roll) { inv_f = g_inv_menu->pocet; pust(0); }
     } else if (k == 0x5000 || k == 0x4d00 || k == 0x5032 || k == 0x4d36 || k == 0x4e2b) {
-        if (inv_f < g_inv_menu->pocet) inv_f++;
-        else if (g_inv_menu->pocet <= g_inv_menu->roll) inv_f = 1;
+        if (inv_f < g_inv_menu->pocet) { inv_f++; pust(0); }
+        else if (g_inv_menu->pocet <= g_inv_menu->roll) { inv_f = 1; pust(0); }
     }
 
     /* a hotkey on a menu item jumps straight to it */

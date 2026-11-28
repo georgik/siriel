@@ -111,6 +111,10 @@ extern char   g_input_file[16];/* 'MAIN.DAT'                             */
 /* ---- config record: the fields setup() (LOAD235.PAS) assigns ---- */
 typedef struct {
     int          zvuk;             /* opt 5  */
+    int          cfg_present;      /* 1 if SIRIEL3.CFG was found & read;
+                                      when 0 the options file is absent, so the
+                                      engine assumes sound is enabled (see
+                                      LoadSounds / Initsbx in sound.c). */
     char         snd_credit[12];   /* opt 6  */
     char         snd_zober[12];    /* opt 7  */
     char         zvukovy_subor[16];/* opt 9  */
@@ -156,6 +160,7 @@ typedef struct {
     char         font[16];         /* opt 56 */
     char         snd_change[12];   /* opt 57 */
     unsigned char scan_x1,scan_x2,scan_y1,scan_y2; /* opt 58-59 */
+    unsigned short gravity;        /* opt 8  GRAVITY  (derived: m/3+7)   */
     int          smart_jump;       /* opt 60 */
     char         zvuky[17][16];    /* opt 62 SNDX zvuky[m] */
     unsigned char start_stage;     /* opt 63 */
@@ -198,6 +203,20 @@ extern t_stage st;
    blits vec^[] objects whose mie==miestnost; set at the end of load_level_map. */
 extern unsigned short g_miestnost;
 
+/* priechody / lift tables — the engine's copy of the level's [PRE]/[LIFT]
+   records, filled by load_level_map() (LOAD235.PAS load_priechod /
+   load_vytahy).  Field layout mirrors tools/mie.h mie_portal_t / mie_lift_t.
+   The movement-loop wiring (teleport on a portal, ride a lift) is a follow-up
+   (see engine.c:3544); the loader captures the data so that follow-up is
+   trivial. */
+#define MAX_PRIECHODY 64
+#define MAX_VYTAHY    32
+typedef struct { unsigned f, mie1, x1, y1, x2, y2, mie2, cx, cy, used; } g_portal_t;
+typedef struct { unsigned f, mie, x1, y1, x2, y2, smer, rychlost, used; } g_lift_t;
+extern g_portal_t g_priechody[MAX_PRIECHODY];
+extern g_lift_t   g_lift[MAX_VYTAHY];
+extern int        g_n_priechody, g_n_lift;
+
 /* Texture / tile-table render state (LOAD235.PAS load_texture / print_texture).
    g_te[] is the ^te tile table (NUM_TILES 16x16 tiles, carved by cc_load_texture
    in engine.c); g_invisible / g_inusable are the st.mie thresholds.  g_invisible
@@ -218,7 +237,7 @@ extern unsigned char g_inusable;
 #define MSG4  g_cfg.msg[4]
 #define MSG5  g_cfg.msg[5]
 
-/* ---- load235.c (Phase C) ---- */
+/* ---- load235.c ---- */
 /* string helpers (plain C, null-terminated) */
 void  get_name_normal(const char *src, char *dst, int dstsz);
 void  get_funk_normal(const char *src, char *dst, int dstsz);
@@ -288,7 +307,7 @@ int load_level_block(const char *dat, const char *sub,
  * 0 otherwise. */
 int level_field(const unsigned char *buf, const char *field,
                 char *out, int outsz);
-/* load_level_map(dat, sub) -- faithful port of the MAPA (option 4)
+/* load_level_map(dat, sub) -- port of the MAPA (option 4)
  * extraction from LOAD235.PAS load_predmet2, plus the Z/X/Y/V object branches
  * (prirad / pridaj2 -> vec^[]).  Loads the <sub> block from DAT <dat>, applies
  * the dekoduj(+2) transform, scans the [KEYWORD]= lines, and on [MAPA=] reads
@@ -298,7 +317,7 @@ int level_field(const unsigned char *buf, const char *field,
  * keywords (Z<name>, X/Y -> prirad, W -> pridaj2, V<name>). */
 void load_level_map(const char *dat, const char *sub);
 
-/* save_map(num) / load_map(num) -- faithful ports of LOAD235.PAS save_map /
+/* save_map(num) / load_map(num) -- port of LOAD235.PAS save_map /
    load_map.  They move the 40x27 st.mie tile-index grid to/from map_buf, which
    stands in for the Pascal handles[5] (map_size = 40*27*num_maps) XMS handle. */
 void save_map(unsigned char num);
@@ -319,7 +338,7 @@ void cc_pp_set_key(unsigned short k);
 /* TEST HOOK: pp_probe injects Enter at this 0-based step (see game_menu.c). */
 extern int g_pp_key_step;
 
-/* ---- engine.c (Phase C-2): state-21 gameplay movement / simulation ----
+/* ---- engine.c: state-21 gameplay movement / simulation ----
  * Faithful C port of the missing Pascal gameplay source (GAME.INC
  * maze_step/arcade_step, GEO.PAS sipka_* + get_keyboard/zmack, POCHECK3.INC
  * po/po3, LOAD235.PAS zisti_vec/use_vec/go_to_new_stage, SI35.PAS panak).
@@ -379,7 +398,7 @@ void cc_zisti_vec(void);
    object reveal-hide, the level-complete door, or an add-life object. */
 void cc_use_vec(unsigned short mov);
 
-/* Phase 9 inventory / pause overlay (MENU35.INC) -- driven by engine.c
+/* inventory / pause overlay (MENU35.INC) -- driven by engine.c
    es_state=23.  menu_init paints the overlay once; menu_step advances the
    cursor and commits on Enter/Space/ESC.  pouzi_predmet_init/pouzi_predmet_step
    are the step-able item-activation [TEXT] dialog. */
@@ -410,7 +429,7 @@ void karakter(unsigned int chx, unsigned int chy,
 void vypni_charakter(unsigned int choldx, unsigned int choldy,
                     unsigned int chbuf, unsigned char *am);  /* erase the avatar    */
 
-/* ---- menu.c (Phase D) ---- */
+/* ---- menu.c ---- */
 void show_intro_page(void);
 void choice_init(void);
 void choice_step(void);
@@ -420,7 +439,7 @@ unsigned short menu_item_key(int f);
 /* intro-menu committed flag (engine.c auto-runs after it) */
 unsigned char menu_ch_done(void);
 
-/* ---- game_menu.c (Phase D-2): the menu-driven run-loop states ----
+/* ---- game_menu.c (menu-driven run-loop states) ----
  * Faithful structural ports of GAME.INC select_level / password / briefing /
  * info / show_hi_score / quit_confirm, rendered with the tiny 5x7 font in
  * fb_draw.h (the real JxGRID raster is NOT ported yet).  engine.c drives each

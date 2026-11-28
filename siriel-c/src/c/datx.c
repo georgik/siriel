@@ -1,5 +1,5 @@
 /* =====================================================================
- * datx.c  -  faithful C port of src/pascal/BLOCKX.PAS (unit BLOCKX).
+ * datx.c  -  C re-implementation of src/pascal/BLOCKX.PAS (unit BLOCKX).
  *
  * The DAT resource reader the Siriel 3.5 engine core uses to load its data
  * files (MAIN.DAT palette/fonts/graphics/sounds, SIRIEL35.DAT the game disk
@@ -175,6 +175,11 @@ int dat_load_array(const char *sub, const char *kluc,
        would scan uninitialized stack and the result is non-deterministic). */
     memset(buf, 0, (size_t)bufsz);
 
+    /* NULL guard: a missing DAT (no data disk in cwd leaves g_level_dat
+       == NULL) must not be passed to subor_exist()/fnmatch().  Returning 0
+       makes the caller fall back to its "block missing" path instead of
+       SIGSEGV-ing inside fnmatch(NULL,...). */
+    if (!sub) return 0;
     if (!subor_exist(sub)) return 0;
     if (!find_block(sub, kluc, &start, &size)) return 0;
     if (size <= 0 || (long)bufsz < size) return 0;
@@ -257,6 +262,9 @@ void load_palette_block(const char *sub, const char *kluc,
 /* ------------------------------------------------------------------ */
 int subor_exist(const char *s)
 {
+    /* NULL pattern guard: fnmatch(NULL, ...) dereferences NULL and segfaults.
+       A NULL pattern matches nothing, so report "not found". */
+    if (!s) return 0;
     DIR *d; struct dirent *e;
     d = opendir(".");
     if (d) {
@@ -280,6 +288,8 @@ int subor_crc(const char *name)
 /* ------------------------------------------------------------------ */
 int scan_disks(const char *pat, diskx *disks, int max)
 {
+    /* NULL pattern guard -- see subor_exist(). */
+    if (!pat) return 0;
     DIR *d; struct dirent *e;
     int n = 0, g, h;
 

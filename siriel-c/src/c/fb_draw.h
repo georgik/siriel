@@ -6,10 +6,9 @@
  *               consistent framebuffer.
  *
  * The real raster engine (JxGRAF / anim_ext printc / print_zoom_shadow)
- * is NOT ported yet -- the migration strategy explicitly allows the
- * skeleton to be "not 100% correct" in the low-level drawing while the
- * C-C loop is proven.  These primitives render the DAT-loaded 8x16
- * bitmap font (FMOD, from MAIN.DAT, via the faithful JxGRAF print core
+ * is NOT ported yet, so the low-level drawing is a skeleton renderer
+ * while the C-C loop is proven.  These primitives render the DAT-loaded 8x16
+ * bitmap font (FMOD, from MAIN.DAT, via the JxGRAF print core
  * in engine.c::font_draw_str) and the state/menu backgrounds that the
  * skeleton needs.
  * ===================================================================== */

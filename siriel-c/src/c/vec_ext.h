@@ -4,11 +4,10 @@
  *       ve    = array[1..pocet_veci(200)] of predmet;
  *       vec   : ^ve;
  *
- * This is Phase 0 of the Pascal->C migration (see wiki/modules/vec-migration.md).
- * It does NOT move any function logic yet -- it only relocates the STORAGE so
- * that C owns the array.  Both unported Pascal functions and (future) ported C
- * functions then see the SAME memory, exactly like the Layer-3 "C owns the
- * globals" pattern for ja/language[].
+ * This is the first migration step: it does NOT move any function logic yet --
+ * it only relocates the STORAGE so that C owns the array.  Both unported Pascal
+ * functions and (future) ported C functions then see the SAME memory, exactly
+ * like the Layer-3 "C owns the globals" pattern for ja/language[].
  *
  * Storage layout (calloc, so everything is zeroed / deterministic):
  *       g_vec[0]      = guard slot.  Pascal occasionally READS vec^[0]
@@ -28,9 +27,9 @@
  *       function accesses  vec^[i]  as  siriel_vec()[i].
  *
  * predmet ABI (VERIFIED against FPC under {$packrecords 1}: sizeof == 316).
- * See spike/migrate/vec_ext/abi_verify/ for the harness that proved every
- * field offset.  string[5] -> len byte at offset 0 + chars at 1..5; Pascal
- * 1-based indexing:  meno[k] == c[k-1]  (k = 1..5).  boolean == 1 byte.
+ * Field offsets proved by the abi_verify harness: string[5] -> len byte at
+ * offset 0 + chars at 1..5; Pascal 1-based indexing:  meno[k] == c[k-1]
+ * (k = 1..5).  boolean == 1 byte.
  */
 #ifndef SIRIEL_VEC_EXT_H
 #define SIRIEL_VEC_EXT_H
@@ -62,7 +61,7 @@ predmet *siriel_vec_ptr(void);
 predmet *siriel_vec(void);
 
 /* Free the storage (only called from C unload; Pascal's dispose(vec) is
- * guarded out under {$IFDEF EXT_VEC} -- see spike/wire_ext.py). */
+ * guarded out under {$IFDEF EXT_VEC}). */
 void      siriel_vec_free(void);
 
 #ifdef __cplusplus

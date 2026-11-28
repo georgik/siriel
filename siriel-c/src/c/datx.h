@@ -1,5 +1,5 @@
 /* =====================================================================
- * datx.h  -  faithful C port of the Siriel 3.5 DAT resource reader
+ * datx.h  -  C re-implementation of the Siriel 3.5 DAT resource reader
  *            (src/pascal/BLOCKX.PAS, unit BLOCKX).
  *
  * The DAT files are block/resource files.  The layout (TP7 binary, see

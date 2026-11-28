@@ -1,7 +1,7 @@
 /* =====================================================================
- * load235.c  -  faithful C port of the Siriel 3.5 DATA-DISK LOADER.
+ * load235.c  -  C re-implementation of the Siriel 3.5 DATA-DISK LOADER.
  *
- * This is Phase C of the C-C engine: it makes the pure-C engine actually
+ * This is the C-C engine's data-disk loader: it makes the pure-C engine
  * LOAD the game data disk (SIRIEL35.DAT) exactly like the original
  * Pascal, instead of the skeleton that only drew coloured state boxes.
  *
@@ -118,6 +118,13 @@ t_stage st;
    cc_print_predmet2() only blits vec^[] objects whose mie==miestnost. */
 unsigned short g_miestnost = 1;
 
+/* priechody / lift tables (siriel.h) — filled by load_level_map() from the
+   level's [PRE]/[LIFT] records.  Reset at the top of every load so a stale
+   entry from a previous level never leaks into the next (LOAD235.PAS sets
+   pocet_priechodov/pocet_vytahov:=0 at the top of load_predmet2). */
+g_portal_t g_priechody[MAX_PRIECHODY];  int g_n_priechody = 0;
+g_lift_t   g_lift[MAX_VYTAHY];          int g_n_lift    = 0;
+
 /* ---- run-loop progress + game flags (SI35.PAS / GAME.INC) ----
  * These mirror the Pascal globals the menu-driven states (game_menu.c) read
  * and write.  Defined here (next to the other load235.c globals) so engine.c,
@@ -139,7 +146,7 @@ int       g_restart;              /* restart      : game restart flag         */
 
 /* ===================================================================== */
 /* val() : TP7 Val() -- parse an integer, return the error code (0=ok).  */
-/* Ported from the validated spike/migrate/geo_ext/load_helpers.c.       */
+/* Ported from the validated geo_ext load helpers.       */
 /* ===================================================================== */
 static unsigned short val_word(const char *s, unsigned short *code)
 {
@@ -517,6 +524,7 @@ void load_config(void)
 
     f = fopen(cfg_name, "rt");
     if (!f) return;
+    g_cfg.cfg_present = 1;          /* options file present -> honour [ZVUK] */
     while (fgets(line, sizeof(line), f)) {
         int len = (int)strlen(line);
         /* strip trailing CR/LF (readln in Pascal drops the EOL) */
@@ -640,9 +648,13 @@ void load_basic_config(void)
 /* ===================================================================== */
 /* load_level_block / level_field  (level-block readers)                 */
 /*                                                                       */
-/* load_predmet2 (LOAD235.PAS:753) -- the full level loader -- is NOT     */
-/* ported yet (it needs vec^[], st, priechody, maps, ...).  The menu-     */
-/* driven states only need two leaves of it:                            */
+/* The full level loader load_predmet2 (LOAD235.PAS:753) IS ported: it   */
+/* is load_level_map() below, which walks a level block line by line and  */
+/* dispatches every [KEYWORD]=value option into vec^[] objects (Z/X/Y/V), */
+/* the [MAPA]/[MAPX] grids, the START position, and the rest of st /     */
+/* g_cfg.  The two helpers below are a *thin* separate reader used by    */
+/* the menu-driven states, which only need to peek ONE block for a single*/
+/* field before the level is actually loaded:                           */
 /*   * level_needs_password() reads the level's [MENO] to detect the     */
 /*     '>' password marker and the password value.                      */
 /*   * briefing_init() reads the level's [MSG1] objective text.          */
@@ -1052,6 +1064,10 @@ void load_level_map(const char *dat, const char *sub)
        only this level's own [VEC]=m,<name>; lines are visible to the pocket. */
     memset(g_nazov, 0, sizeof(g_nazov));
 
+    /* load_predmet2: pocet_priechodov:=0; pocet_vytahov:=0  (fresh per load) */
+    g_n_priechody = 0;
+    g_n_lift = 0;
+
     cxa = 0;
 
     /* repeat ... until (arr^[cxa]=0)   -- the Pascal repeat-until line loop */
@@ -1217,6 +1233,72 @@ void load_level_map(const char *dat, const char *sub)
             get_funk_normal(line, sx, sizeof(sx));   /* sx := funk value */
             val(sx, &lm);
             st.stav = (unsigned char)lm;
+        } else if (strcmp(name, "GRAVITY") == 0) {
+            /* option 8 (LOAD235.PAS:913): gravity:=(m div 3)+7; ROLLING:=m.
+               The engine keeps gravity/rolling as statics reset in
+               cc_game_reset(); we store the derived gravity here and
+               cc_game_reset() reads g_cfg.gravity (0 => default 20). */
+            long m = 0;
+            get_funk_normal(line, sx, sizeof(sx));
+            val(sx, &m);
+            g_cfg.gravity = (unsigned short)((m / 3) + 7);
+        } else if (strcmp(name, "SMARTJUMP") == 0) {
+            /* option 60: if sx=yes then smart_jump:=true.  cc_game_reset()
+               reads g_cfg.smart_jump into the engine static. */
+            get_funk_normal(line, sx, sizeof(sx));
+            g_cfg.smart_jump = (strcmp(sx, "YES") == 0) ? 1 : 0;
+        } else if (strcmp(name, "START_ACTION") == 0) {
+            /* option 66 (last): start_action:=value(sx).  Feeds the pickup
+               auto-start fallback in game_menu.c (pp_xx). */
+            long m = 0;
+            get_funk_normal(line, sx, sizeof(sx));
+            val(sx, &m);
+            g_cfg.start_action = (unsigned char)m;
+        } else if (strcmp(name, "PRE") == 0) {
+            /* option 59 (LOAD235.PAS load_priechod): [PRE]=f,mie1,x1,y1,x2,y2,
+               mie2,cx,cy,yes/no.  Fills the engine priechody[] table; the
+               movement-loop wiring (teleport on contact) is a follow-up.
+               get_funk_normal(line,sx) pulls the value part (after '=') into
+               sx, exactly like mie.c's line_value(line) does before parsing. */
+            get_funk_normal(line, sx, sizeof(sx));
+            if (g_n_priechody < MAX_PRIECHODY) {
+                g_portal_t p; long t; unsigned short c = 1; char r[16];
+                memset(&p, 0, sizeof(p));
+                mov_num(sx, &t, &c); p.f       = (unsigned)t;
+                mov_num(sx, &t, &c); p.mie1    = (unsigned)t;
+                mov_num(sx, &t, &c); p.x1      = (unsigned)t;
+                mov_num(sx, &t, &c); p.y1      = (unsigned)t;
+                mov_num(sx, &t, &c); p.x2      = (unsigned)t;
+                mov_num(sx, &t, &c); p.y2      = (unsigned)t;
+                mov_num(sx, &t, &c); p.mie2    = (unsigned)t;
+                mov_num(sx, &t, &c); p.cx      = (unsigned)t;
+                mov_num(sx, &t, &c); p.cy      = (unsigned)t;
+                mov_string(sx, r, sizeof(r), &c);
+                p.used = (r[0] == 'Y' || r[0] == 'y') ? 1 : 0;
+                g_priechody[g_n_priechody++] = p;
+            }
+        } else if (strcmp(name, "LIFT") == 0) {
+            /* option 61 (LOAD235.PAS load_vytahy): [LIFT]=f,mie,x1,y1,x2,y2,
+               smer,rychlost,yes/no.  Fills the engine lift[] table; the
+               movement-loop wiring (ride a lift) is a follow-up.
+               get_funk_normal(line,sx) pulls the value part (after '=') into
+               sx, exactly like mie.c's line_value(line) does before parsing. */
+            get_funk_normal(line, sx, sizeof(sx));
+            if (g_n_lift < MAX_VYTAHY) {
+                g_lift_t q; long t; unsigned short c = 1; char r[16];
+                memset(&q, 0, sizeof(q));
+                mov_num(sx, &t, &c); q.f         = (unsigned)t;
+                mov_num(sx, &t, &c); q.mie       = (unsigned)t;
+                mov_num(sx, &t, &c); q.x1        = (unsigned)t;
+                mov_num(sx, &t, &c); q.y1        = (unsigned)t;
+                mov_num(sx, &t, &c); q.x2        = (unsigned)t;
+                mov_num(sx, &t, &c); q.y2        = (unsigned)t;
+                mov_num(sx, &t, &c); q.smer      = (unsigned)t;
+                mov_num(sx, &t, &c); q.rychlost  = (unsigned)t;
+                mov_string(sx, r, sizeof(r), &c);
+                q.used = (r[0] == 'Y' || r[0] == 'y') ? 1 : 0;
+                g_lift[g_n_lift++] = q;
+            }
         } else if (strcmp(name, "INVISIBLE") == 0) {
             /* option 16: invisible tile threshold (LOAD235.PAS:924).
                val(sx,m); if m=0 then m:=def_invisible(255); invisible:=m. */

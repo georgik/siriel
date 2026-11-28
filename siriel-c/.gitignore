@@ -1,0 +1,7 @@
+# build output
+/out/
+*.o
+*.ppu
+# raylib build scratch
+third-party/raylib/_cmbuild/
+third-party/raylib/_cmbuild_win64/

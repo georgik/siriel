@@ -1,41 +1,39 @@
 /* =====================================================================
  * engine.c  -  C re-implementation of the Siriel 3.5 ENGINE CORE
- *              (the engine_* procedures that used to live in
- *              src/pascal/SI35.PAS, unit SIRIEL3).
+ *              (the engine_* procedures from src/pascal/SI35.PAS,
+ *              unit SIRIEL3).
  *
- * THIS IS THE "C-C" ENGINE: it removes the FPC/Pascal dependency from the
+ * This is the "C-C" engine: it drops the FPC/Pascal dependency from the
  * engine half of the two-process build. The C host (host_engine.c) drives
- * it EXACTLY as before -- it calls the same Pascal-mangled entry points
- * and reads the same framebuffer symbol -- so the window (Raylib) and the
- * shared-memory bridge are UNCHANGED.
+ * it exactly as before -- it calls the same FPC-mangled entry points and
+ * reads the same framebuffer symbol -- so the window (Raylib) and the
+ * shared-memory bridge are unchanged.
  *
- * How the ABI stays identical:
- *   * Every exported symbol is forced to the exact FPC-mangled name with
- *     an __asm__ label, e.g.  void engine_init(void) __asm__("P$SIRIEL3_$$_ENGINE_INIT");
- *     host_engine.c already declares `extern void P$SIRIEL3_$$_ENGINE_INIT(void);`
- *     so it compiles with NO edits.
- *   * The framebuffer is the SAME symbol the host reads:
+ * ABI compatibility is kept by pinning every exported symbol to its exact
+ * FPC-mangled name with an __asm__ label, e.g.
+ *     void engine_init(void) __asm__("P$SIRIEL3_$$_ENGINE_INIT");
+ * host_engine.c already declares
+ *     `extern void P$SIRIEL3_$$_ENGINE_INIT(void);`
+ * and reads the framebuffer as
  *     `unsigned char frame_rgb[FB_RGB] __asm__("U_$VIDBASE_$$_FRAMERGB");`
+ * (the same symbol the window displays), so neither side needs edits.
  *
- * What is intentionally SIMPLIFIED (per the migration strategy: "it is OK
- * to be not 100% correct/matching -- that mattered only in low-level
- * functions; get C-C running, then finetune"):
- *   * SOUND  -> C stubs (pust / reload_sound / Initsbx ... are no-ops).
+ * Current limitations -- full-fidelity ports are marked TODO:
+ *   * SOUND   -> C re-implementation of SMIX/P$JXZVUK (src/c/sound.c): the
+ *     raw 8-bit PCM DAT blocks are decrypted (Caesar+2) and played at their
+ *     native 22025 Hz via ALSA -- no resampling needed for faithful sound.
  *   * GRAPHICS-> a small self-contained C framebuffer renderer
- *     (8-bit VideoBuffer + palx palette + expand_frame) that draws a
- *     distinct frame per run-loop state. The real raster engine
- *     (JxGRAF / vid_dispatch.inc) is NOT ported yet -- it is "not reachable"
- *     from this skeleton and is marked TODO. The framebuffer path that the
- *     window displays (FrameRGB) IS wired, so the C-C loop is proven.
- *   * KEYBOARD-> already C-owned: engine_press_key() stores the pending key;
- *     the state machine treats a pending key as a menu choice.
+ *     (8-bit VideoBuffer + palx palette + expand_frame) that draws one
+ *     frame per run-loop state. The real raster engine (JxGRAF /
+ *     vid_dispatch.inc) is not ported yet.
+ *   * KEYBOARD-> C-owned: engine_press_key() stores the pending key; the
+ *     state machine treats a pending key as a menu choice.
  *
  * The run-loop state machine mirrors SI35.PAS (es_state):
  *   0 boot -> 10 intro menu -> 11 menu tick -> 12 level selector ->
  *   30 objective -> 21 gameplay -> 22 level-complete -> (loop) -> 9 done.
- *   States 13/23/40/41/24 are implemented as draw-and-advance stubs so the
- *   case is complete even though the default play-through does not visit
- *   them.
+ *   States 13/23/40/41/24 are draw-and-advance stubs so the case is
+ *   complete even though the default play-through does not visit them.
  * ===================================================================== */
 #include <stdio.h>
 #include <string.h>
@@ -43,10 +41,11 @@
 #include <stdint.h>
 #include "fb_shm.h"
 #include "port.h"
-#include "datx.h"     /* Phase A: faithful DAT reader (BLOCKX.PAS port) */
-#include "siriel.h"   /* Phase C/D: levely^, load_basic_config, intro menu */
+#include "datx.h"
+#include "siriel.h"
 #include "fb_draw.h"  /* shared 8-bit back-buffer drawing primitives */
 #include "flic.h"     /* FLI/FLC intro-animation decoder (LOAD235.PAS play_ani) */
+#include "sound.h"    /* SMIX/P$JXZVUK re-implementation (sound.c) */
 
 /*
  * Platform symbol prefix. macOS/arm64 (any __APPLE__) prepends a leading '_'
@@ -83,7 +82,7 @@ unsigned char frame_rgb[FB_RGB] __asm__(FPC_SYM_PREFIX "U_$VIDBASE_$$_FRAMERGB")
 
 /* 8-bit back buffer + palette (mirror vidbase.pas: VideoBuffer, palx).
  * palx is the real 256-entry t_palette (record{r,v,b}) loaded from the DAT
- * PALETA block (Phase A) -- NOT a synthetic palette. */
+ * PALETA block -- NOT a synthetic palette. */
 static unsigned char video_buffer[VBUFSZ];
 static t_palette palx[256];
 
@@ -131,7 +130,7 @@ static unsigned int  g_frame_sy;          /* TFrame.size_y  (GLIST (0,2))     */
    holds the GVECI sprite sheet (CONFIG [VECI] => 'GVECI'), carved 16x16 into
    it by cc_load_veci().  The C-C engine has no XMS layer, so this plain table
    plays the SAME role: cc_print_predmet2() reads sprite `obr` out of it via
-   putseg2_ar() -- a faithful port of putseg2xms(handles[4],...) reading the
+   putseg2_ar() -- a port of putseg2xms(handles[4],...) reading the
    sprite from the handle and blitting non-(colour 13) pixels to the screen.
    load_predmet carves cells f+ff*20 (ff=0..11,f=0..19) and f+400 (f=0..14),
    so indices reach 414 -> size generously. */
@@ -244,7 +243,7 @@ static void get_parax(const unsigned char *s, int s_len,
 
 /* font_load_block(sub,kluc) -- BLOCKX.PAS Font_Load_block.  Loads the block
  * into a 1-based view of the raw bytes, parses its header, copies the bitmap
- * into fontik[1..fdlzka], and installs it with SetFont.  Reuses the faithful
+ * into fontik[1..fdlzka], and installs it with SetFont.  Reuses
  * DAT reader dat_load_array() (the BLOCKX.Loadblock_array port). */
 static void font_load_block(const char *sub, const char *kluc)
 {
@@ -303,7 +302,7 @@ static void set_font(const char *s)
         font_load_block(g_cfg.zvukovy_subor, s);
 }
 
-/* font_draw_str: faithful JxGRAF.PAS Printr / Printx rendering core.  Draws
+/* font_draw_str: JxGRAF.PAS Printr / Printx rendering core.  Draws
  * the NUL-terminated string with the current DAT font; each lit pixel
  * (row byte b>=128) writes `col` into the 8-bit video_buffer.  The index
  * arithmetic, MSB-first bit walk, ByteRange and FontScaleX/Y all mirror the
@@ -349,7 +348,7 @@ static void font_draw_str(const char *s, int x, int y,
 /*                                                                     */
 /* load_palette_block() strips the leading '>' (BLOCKX.out_string),     */
 /* reads the 768-byte PALETA block straight from MAIN.DAT via the       */
-/* Phase A DAT reader, and unpacks it into 256 t_palette triplets       */
+/* DAT reader, and unpacks it into 256 t_palette triplets               */
 /* verbatim (8-bit r,v,b -- no shr-2 darkening).  palx[0] is colour 0   */
 /* (black, the engine's background index).                             */
 /* --------------------------------------------------------------------- */
@@ -385,7 +384,7 @@ void fb_vrect(int x0, int y0, int x1, int y1, unsigned char c)
 }
 
 /* Draw one glyph cell: fill the CharDX x CharDY cell with 'bg', then paint
- * the lit pixels with 'fg' using the DAT-loaded font (faithful JxGRAF core). */
+ * the lit pixels with 'fg' using the DAT-loaded font (JxGRAF core). */
 void fb_vchar(int x, int y, unsigned char ch, unsigned char fg, unsigned char bg)
 {
     int h, n;
@@ -562,11 +561,10 @@ static void cc_write_linepos(const unsigned char *line, int x, int y, int number
 /* --------------------------------------------------------------------- */
 /* SPRITE BLIT PRIMITIVES (ANIMING.PAS port).                            */
 /*                                                                       */
-/* Faithful C port of the VideoBuffer graphics primitives from           */
+/* C port of the VideoBuffer graphics primitives from                    */
 /* src/pascal/ANIMING.PAS, operating on the SAME 8-bit video_buffer the  */
-/* LZW decoder cc_draw_gif_block_dat writes into.  spike/migrate/anim    */
-/* /anim.c is the reference (external) port; the bodies here are the      */
-/* Pascal {$ELSE} implementations, transcribed verbatim but reading       */
+/* LZW decoder cc_draw_gif_block_dat writes into.  The bodies are the    */
+/* Pascal {$ELSE} implementations, transcribed verbatim but reading      */
 /* video_buffer directly (no set_fb bridge).                             */
 /*                                                                       */
 /*   read_linepos(screen, buffer, gx, gy, gd)  reads `gd` bytes at        */
@@ -1400,19 +1398,21 @@ static void redraw_score(void)
 }
 
 /* vypis_skore -- LOAD235.PAS.  Animate basic_score toward score, then redraw
-   the score cell so the bar counts up to the new total.  soundplaying(0) is
-   stubbed to false, so the `not soundplaying(0)` guard is always true. */
+   the score cell so the bar counts up to the new total.  Mirrors the original:
+   the count-up (and the credit sound) only fires while sound 0 is NOT already
+   playing, via soundplaying(0). */
 static void vypis_skore(void)
 {
     int rozdiel;
     char sco[16];
     if (basic_score == score) return;
+    if (soundplaying(0)) return;        /* credit sound still going (jxzvuk) */
     rozdiel = (score - basic_score) / 5;   /* div 5 -- the count-up speed */
     if (rozdiel == 0) rozdiel = 1;
     basic_score += rozdiel;
     sprintf(sco, "%d", basic_score);
     cc_rectangle2(498, HUD_VYPISY - 26, 64, 16, 0);  /* okno(...) clear */
-    /* pust(0);  sound stub */
+    pust(0);                            /* SNDCREDIT -- re-enabled */
     fb_vstr_nobg(498, HUD_VYPISY - 26, sco, 69);
 }
 
@@ -2047,7 +2047,6 @@ static int quit_pending_flag, help_pending_flag, inv_pending_flag;
 /* forward declarations: the captured-key word and the sound stub are defined
    further down in engine.c, but the movement port below already uses them. */
 static unsigned short g_step_key;   /* captured DOS key word for this step */
-static void pust(int snd);          /* sound stub (defined further down) */
 
 /* ---- prototypes (functions below are mutually recursive) ---- */
 static void sipka_limit(unsigned short, unsigned short, unsigned short,
@@ -2087,10 +2086,51 @@ static void go_to_new_stage(unsigned short, unsigned short, unsigned short);
 static void go_to_new_stage2(unsigned short, unsigned short, unsigned short);
 static void transfer_to_new_stage(unsigned short, unsigned short, unsigned short, int);
 
-/* ---- sound / palette / display stubs (visual-only, redirected to no-ops) */
-static void pust2(int snd)          { (void)snd; }
-static void pust_extra(int n)       { (void)n; }
-static void play_ball(void)         {}
+/* ---- palette / display stubs (visual-only, redirected to no-ops) ---- */
+
+/* play_ball -- LOAD235.PAS.  (Re)play in-room object sounds after a level
+ * load/restart (called from transfer_to_new_stage + strata_zivota):
+ *   funk-17 objects  -> pust(basic_snd+inf1-1)   (basic_snd == 8)
+ *   funk-15 objects  -> pust(6)
+ *   funk-18 objects  -> pust_extra(z1)
+ * Guarded by the master sound enable (sound_enabled() == the original's
+ * `if (snd_fir<>nos)`).  The freez_time / meno[3]<>'S' guards mirror the
+ * Pascal exactly. */
+/* forward declarations: g_freez_time / g_god_time are defined below (load235)
+ * but referenced here by play_ball, so declare them before first use. */
+static unsigned char g_freez_time;
+static unsigned char g_god_time;
+static void play_ball(void)
+{
+    unsigned short f;
+    if (!sound_enabled()) return;           /* sound disabled */
+    for (f = 1; f <= g_nahrane_veci; f++) {
+        if (g_vec[f].funk == 17) {
+            if (g_vec[f].mie == g_miestnost && g_vec[f].visible) {
+                g_vec[f].inf5 = 0;
+                g_vec[f].inf6 = 0;
+                if (g_freez_time == 0)
+                    pust(7 + g_vec[f].inf1);   /* basic_snd(8)+inf1-1 */
+                else if (g_vec[f].c[2] != 'S')   /* vec^[f].meno[3]<>'S' */
+                    pust(7 + g_vec[f].inf1);
+            }
+        } else if ((g_vec[f].funk == 15 || g_vec[f].funk == 18) &&
+                   g_vec[f].mie == g_miestnost && g_vec[f].visible &&
+                   g_vec[f].x == g_vec[f].oox && g_vec[f].y == g_vec[f].ooy) {
+            if (g_vec[f].funk == 15) {
+                if (g_freez_time == 0)
+                    pust(6);
+                else if (g_vec[f].c[2] != 'S')
+                    pust(6);
+            } else {                        /* funk == 18 */
+                if (g_freez_time == 0)
+                    pust_extra(g_vec[f].z1);
+                else if (g_vec[f].c[2] != 'S')
+                    pust_extra(g_vec[f].z1);
+            }
+        }
+    }
+}
 
 /* ===================================================================== */
 /* FLI / FLC intro animation (LOAD235.PAS play_ani -> aaplay).           */
@@ -2207,9 +2247,24 @@ static void play_ani(const char *s)
     }
     if (getenv("DBG_FLIC")) fprintf(stderr, "[FLIC] play_ani: loaded %d bytes\n", n);
 
-    /* (Re)initialise the decoder.  The sound block (Z-prefix) is a no-op
-       stub here, so it is ignored -- the animation still plays. */
-    (void)sound;
+    /* (Re)initialise the decoder.  The second mov_string token is the sound
+       block (Z-prefix).  Siriel prefixes locked block names with '>'; strip
+       it before the lookup (same convention as fli_name above) and play the
+       block by name, so the intro's sound track fires alongside the animation. */
+    if (sound[0] == '>') memmove(&sound[0], &sound[1], strlen(sound));
+    /* The 2nd mov_string token is the intro's sound block (e.g.
+       [FLISTART]=>AI1,ZZIVOT -> "ZZIVOT").  The DOS re-loads that NAMED
+       block into slot 3 and fires it, NOT a table lookup
+       (LOAD235.PAS play_ani: `if (ss<>nos) begin reload_sound(3,zvukovy_subor,
+       ss); pust(3); end;`).  pust_by_name() would never match an arbitrary
+       FLI block name, so mirror the DOS: guard on a non-empty block, reload
+       into slot 3, then queue it.  Queued AFTER the [SNDSTART] hook below so
+       the intro sound is the last thing queued and wins the single-stream
+       backend during the intro display. */
+    if (sound[0]) {
+        reload_sound(3, g_cfg.zvukovy_subor, sound);
+        pust(3);
+    }
     flic_done(&g_flic);
     if (flic_init(&g_flic, g_flic_block, n) == 0) {
         g_flic_playing = 1;
@@ -2376,13 +2431,13 @@ static void time_out(void)
 }
 
 /* ===================================================================== */
-/* OBJECT MOVEMENT -- SI35.PAS `panak` movement loop (Phase 2).          */
+/* OBJECT MOVEMENT -- SI35.PAS `panak` movement loop.          */
 /*                                                                       */
 /* The C-C engine previously ran only the animation-counter parity in    */
 /* panak(); the per-object movement loop that walks vec^[] by its        */
 /* `funk` type was missing, so every moving object (funk 2/3 oscillators */
 /* in X/Y, funk 12 random walker, funk 15/18 projectiles, funk 4/5      */
-/* gravity-walkers, funk 16 chaser) sat frozen.  These are faithful      */
+/* gravity-walkers, funk 16 chaser) sat frozen.  These are      */
 /* ports of the GEO.PAS / SI35.PAS movement routines panak() calls, and  */
 /* `object_movement()` reproduces the loop body SI35.PAS `panak` runs on */
 /* the (anim_count==2 or anim_count==4) frames.                          */
@@ -2412,7 +2467,7 @@ static inline unsigned short cc_subw(unsigned short v, unsigned short n) {
     return (unsigned short)((int)v - (int)n);
 }
 
-/* cc_random -- faithful port of Pascal `random(n)`.  Pascal seeds the 24-   */
+/* cc_random -- port of Pascal `random(n)`.  Pascal seeds the 24-   */
 /* bit seed once (seed=1) and advances it with the Borland LCG
  * seed := seed * 22695477 mod 16777216.  random() returns seed/16777216 as a
  * real in [0,1); random(n) = trunc(random()*n) = (seed*n) div 16777216 -- it
@@ -2727,8 +2782,8 @@ static void object_movement(void)
  * draw_panak() inside draw_state() (the scene is redrawn each frame); we keep
  * the time_out + anim_count parity here.
  *
- * SI35.PAS panak also drives object movement (Phase 2) and the process_all /
- * process_all2 rendering pass (Phase 1c).  The animation-counter parity:
+ * SI35.PAS panak also drives object movement and the process_all /
+ * process_all2 rendering pass.  The animation-counter parity:
  *     inc(anim_count);
  *     if (anim_count=4) or (anim_count=2) then begin
  *         inc(bloing); if bloing>=4 then bloing:=0;   {freezing counter, every 2 frames}
@@ -3179,8 +3234,9 @@ static void use_vec(unsigned short mov)
                 break;
             }
             /* Visual-only effects (decrease/increase_palette,
-               reload_sound/snd_maze, rewait) are no-ops in the paced
-               C-C engine.  Hide every object for this frame; the next
+               rewait) are no-ops in the paced C-C engine.  reload_sound
+               here just refreshes the decoded buffer (no visual effect).
+               Hide every object for this frame; the next
                check_visible() (called from panak) re-reveals the objects
                in the tiles g_bl now exposes, and print_texture() redraws
                the newly discovered tiles. */
@@ -3264,6 +3320,19 @@ static void use_vec(unsigned short mov)
 static void accomplish(void)
 {
     int f;
+    /* DOS LOAD235.PAS accomplish: play the "acces" block the moment the
+       '~' exit door is revealed (before it becomes the collidable trigger
+       the player walks into).  Faithful port of
+       `reload_sound(3,zvukovy_subor,snd_acces); ...; pust(3)`. */
+    if (getenv("DBG_SOUND"))
+        fprintf(stderr, "[DBG-SND] accomplish: enabled=%d nd='%s' subs='%s' ldat='%s'\n",
+                sound_enabled(), g_cfg.snd_acces[0] ? g_cfg.snd_acces : "(empty)",
+                g_cfg.zvukovy_subor[0] ? g_cfg.zvukovy_subor : "(empty)",
+                (g_level_dat ? g_level_dat : "(null)"));
+    if (sound_enabled() && g_cfg.snd_acces[0]) {
+        reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_acces);
+        pust(3);
+    }
     for (f = 1; f <= g_nahrane_veci; f++)
         if (g_vec[f].c[3] == '~') {
             g_vec[f].mie = 1;
@@ -3275,6 +3344,19 @@ static void accomplish(void)
 /* accomplished -- SI35.PAS / LOAD235.PAS: the level-complete coordinator. */
 static void accomplished(void)
 {
+    /* DOS LOAD235.PAS accomplished: play the "success" block when the level
+       is won, before the level-complete dialog.  Faithful port of
+       `reload_sound(3,zvukovy_subor,snd_succes); pust(3)` (both the
+       next-level and the last-level branch play it). */
+    if (getenv("DBG_SOUND"))
+        fprintf(stderr, "[DBG-SND] accomplished: enabled=%d nd='%s' subs='%s' ldat='%s' acc_last=%d\n",
+                sound_enabled(), g_cfg.snd_succes[0] ? g_cfg.snd_succes : "(empty)",
+                g_cfg.zvukovy_subor[0] ? g_cfg.zvukovy_subor : "(empty)",
+                (g_level_dat ? g_level_dat : "(null)"), acc_last);
+    if (sound_enabled() && g_cfg.snd_succes[0]) {
+        reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_succes);
+        pust(3);
+    }
     acc_init();
 }
 
@@ -3421,6 +3503,7 @@ static void go_to_new_stage(unsigned short mix, unsigned short x, unsigned short
     startx = si_x; starty = si_y;
     aktual = mix;
     g_miestnost = (mix > 1) ? (unsigned short)(126 + mix) : 1;
+    play_ball();                        /* LOAD235.PAS:287 -- re-play in-room sfx */
 }
 static void transfer_to_new_stage(unsigned short mix, unsigned short x, unsigned short y, int tr)
 {
@@ -3464,14 +3547,22 @@ static void strata_zivota(void)
     if (zivoty == 0) {
         g_the_koniec = 1;
         g_restart = 1;
+        /* LOAD235.PAS: game over -- play the "koniec" block. */
+        reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_koniec);
+        pust(3);
     } else {
+        /* LOAD235.PAS: lose a life -- play the "strata" block. */
+        reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_strata);
+        pust2(3);
         zivoty--;
         si_x = startx; si_y = starty;
         si_oldx = si_x; si_oldy = si_y;
         rollup = 0;
         /* decrease_palette / increase_palette -- visual-only, redrawn each frame */
         redraw_local(1);
-        /* play_ball + init_charakter -- restart the pose (drawn next step) */
+        /* play_ball + init_charakter -- restart the pose (drawn next step).
+         * play_ball replays the in-room object sounds in the new pose. */
+        play_ball();
         init_charakter(resx, resy, si_x + px, si_y + py, poloha, si_buf, ar);
         /* rewait -- timer-based no-op in the paced C-C engine */
     }
@@ -3516,6 +3607,8 @@ static void zisti_vec(void)
     if (mov != 0 && g_vec[mov].take == 3 && !g_the_koniec) {
         sco = g_vec[mov].inf1;
         score += (int)sco;
+        { int _mov = mov; const char *_nm = g_vec[mov].c;
+          if (getenv("DBG_SOUND")) fprintf(stderr, "[DBG-SND] PICKUP obj=%d funk=%d inf1=%u name='%s'\n", _mov, g_vec[_mov].funk, g_vec[_mov].inf1, _nm); }
         zhasni_vec_local(&g_vec[mov]);
         g_vec[mov].mie = 2;
         g_vec[mov].visible = 0;
@@ -3613,7 +3706,13 @@ void cc_game_reset(void)
     /* SI35.PAS:780 sipka_limit(8,9,612,398,4,use_joystick,5,...) */
     sipka_limit(8, 9, 612, 398, 4,
                 g_cfg.use_joystick ? 1 : 0, 5, 0, 0, 1, 1);
-    gravity = 20; rolling = 30; smart_jump = 0;
+    /* Per-level GRAVITY/SMARTJUMP (load_level_map fills g_cfg from the
+       [GRAVITY]/[SMARTJUMP] options); 0 gravity means "unset" -> the arcade
+       default 20.  Rolling is the raw GRAVITY value, kept at its arcade
+       default 30 (the DOS ROLLING:=m is not carried through g_cfg). */
+    gravity = g_cfg.gravity ? g_cfg.gravity : 20;
+    rolling = 30;
+    smart_jump = g_cfg.smart_jump;
     wait_point = 0;
     /* hra_init per-stav movement params (2,3 / 4,5); stav 1 keeps 0 */
     movx = 0; movy = 0; mova = 0;
@@ -3647,6 +3746,16 @@ void cc_game_reset(void)
        when the block decodes; state 21 shows it (2x upscaled) before gameplay
        and clears it when done or on any key.  Guarded internally by
        g_cfg.fli_abile, which load_config() sets from [ANIMS]=YES. */
+    /* [SNDSTART] level-start sound (GAME.INC hra_init:
+       reload_sound(5,zvukovy_subor,snd_start); pust(5)).  Fires even when
+       there is NO FLI intro.  Placed BEFORE play_ani() and guarded on a
+       configured block so an unconfigured value never triggers
+       stop_all_sounds() inside reload_sound() and clobbers the intro sound
+       that play_ani() queues last.  Slot 5 matches the DOS exactly. */
+    if (g_cfg.snd_start[0]) {
+        reload_sound(5, g_cfg.zvukovy_subor, g_cfg.snd_start);
+        pust(5);
+    }
     play_ani(g_cfg.flik_start);
 }
 void cc_hra_step(void)
@@ -3673,6 +3782,29 @@ int  cc_acc_init_flag(void)  { return acc_init_flag; }
    win_now_flag test path in arcade_step).  A test harness calls this after
    reaching gameplay to force the level-complete dialog (state 22). */
 void cc_win_now(void)        { win_now_flag = 1; }
+/* TEST HOOK: force the "exit door appears" reveal (accomplish) so the
+   exit-appear sound (snd_acces) can be exercised from a harness. */
+void cc_dbg_accomplish(void) { accomplish(); }
+int  cc_cfg_present(void)    { return g_cfg.cfg_present; }
+const char *cc_cfg_zvukovy_subor(void) { return g_cfg.zvukovy_subor; }
+/* TEST HOOK: dump the DAT-CONFIG sound block names (for sound wiring). */
+void cc_cfg_dump(void)
+{
+    fprintf(stderr,
+        "[CFG] credit='%s' zober='%s' port='%s' start='%s' intro='%s' fireball='%s' change='%s'\n",
+        g_cfg.snd_credit, g_cfg.snd_zober, g_cfg.snd_port,
+        g_cfg.snd_start, g_cfg.snd_intro, g_cfg.snd_fireball, g_cfg.snd_change);
+}
+/* TEST HOOK: dump all objects (index, name, x, y, funk, take, mie) for the
+   natural-playback harness so it can navigate the avatar to each object. */
+void cc_dbg_dump_vec(void)
+{
+    int f;
+    fprintf(stderr, "[DBG-VEC] level=%d n=%d mie=%d\n", g_old_level, g_nahrane_veci, g_miestnost);
+    for (f = 1; f <= g_nahrane_veci; f++)
+        fprintf(stderr, "[DBG-VEC]   [%02d] men='%s' x=%d y=%d funk=%d take=%d mie=%d c3='%c'\n",
+                f, g_vec[f].c, g_vec[f].x, g_vec[f].y, g_vec[f].funk, g_vec[f].take, g_vec[f].mie, g_vec[f].c[3]);
+}
 /* TEST HOOK: the password shown in the level-complete "Password:" dialog
    (state 22, next-level branch).  acc_init() computes it in acc_init --
    load the next level's block, read st.meno, strip the leading '>' -- so it
@@ -3834,7 +3966,7 @@ static void draw_panak(void)
  *
  * padak_check() records the exact pose cell it blitted into padak_pose
  * (36 = padak_init, 37 = padak(1), 38 = padak(2), 0 = closed), so we reproduce
- * it here faithfully.  Using the recorded pose -- rather than re-deriving it
+ * it here.  Using the recorded pose -- rather than re-deriving it
  * from pad_pol -- matters because pad_pol caps at 20: in Pascal the frame where
  * pad_pol increments to 20 draws pose 37, but every subsequent frame (pad_pol
  * still 20, the else branch) draws pose 38.  A plain pad_pol test cannot tell
@@ -3909,18 +4041,6 @@ static void draw_state(int st, unsigned gen)
     }
     fb_expand();
 }
-
-/* --------------------------------------------------------------------- */
-/* SOUND STUBS -- per migration strategy, sound is redirected to no-ops. */
-/* The real SMIX.PAS mixer is NOT ported here; these satisfy the calls   */
-/* the run loop would otherwise make.                                    */
-/* --------------------------------------------------------------------- */
-static void pust(int snd)   { (void)snd; }      /* play a sfx          */
-static void reload_sound(int f, const char *p, int s)
-{ (void)f; (void)p; (void)s; }                 /* reload sfx from DAT */
-static void Initsbx(void)  {}                   /* sound init          */
-static void LoadSounds(void) {}
-static void stop_all_sounds(void) {}
 
 /* --------------------------------------------------------------------- */
 /* Run-loop state (mirrors SI35.PAS `es_state` / `es_selector`).         */
@@ -4071,6 +4191,22 @@ void cc_dbg_place_player(unsigned short x, unsigned short y)
 {
     si_x = x; si_y = y;
 }
+/* TEST HOOK: return object <f>'s pixel position (for the natural-playback
+   harness, which navigates the avatar to each collectible). */
+int cc_dbg_object_xy(int f, unsigned short *x, unsigned short *y)
+{
+    if (f < 1 || f > g_nahrane_veci) return 0;
+    if (x) *x = g_vec[f].x;
+    if (y) *y = g_vec[f].y;
+    return 1;
+}
+int cc_dbg_obj_count(void) { return g_nahrane_veci; }
+/* TEST HOOK: is object <f> a take=3 collectible right now? */
+int cc_dbg_obj_take(int f)
+{
+    if (f < 1 || f > g_nahrane_veci) return 0;
+    return (g_vec[f].take == 3) ? 1 : 0;
+}
 
 /* Standalone-run flag. The REAL Pascal engine's menu states are input-driven
  * (choice_step / select_level_step / briefing_step block until a real key is
@@ -4102,7 +4238,7 @@ void engine_init(void)
 {
     /* Mirror the Pascal init's observable effect for the C host: set up the
        framebuffer, palette, and put the run loop at boot (state 0). Sound
-       init is stubbed. The palette is the REAL one from MAIN.DAT (Phase A). */
+       init is stubbed. The palette is the REAL one from MAIN.DAT. */
     /* new(levely) -- allocate the levely^ table BEFORE load_basic_config
        (do_fatal_restart / state 0 writes into it). Mirrors SI35.PAS
        engine_init's `new(levely)`. */
@@ -4144,8 +4280,13 @@ void engine_init(void)
         const char *ar = getenv("SIRIEL_AUTO_RUN");
         g_auto_run = (ar && atoi(ar) > 0) ? 1 : 0;
     }
-    /* LoadSounds / Initsbx stubbed -> sound redirected to C no-ops. */
-    LoadSounds();
+    /* Initsbx opens the audio device early (independent of the sound
+     * blocks).  LoadSounds() is intentionally NOT called here: it decodes
+     * the block table from g_cfg.snd_* / g_cfg.zvukovy_subor, which are only
+     * populated once the DAT CONFIG is parsed -- that happens in
+     * load_basic_config() (engine_step state 0).  Loading the sound table
+     * here, before the CONFIG exists, decodes every slot as "NOSOUND"
+     * (see the object-pickup sound fix in the handover). */
     Initsbx();
 }
 
@@ -4225,6 +4366,14 @@ void engine_step(void)
                Mirrors SI35.PAS state 0: do_fatal_restart runs ONCE (sd_boot). */
         if (!boot_done) {
             load_basic_config();           /* sets g_level_dat (SIRIEL35.DAT) */
+            /* Load the sound table / decode every block NOW that the DAT
+               CONFIG has been parsed (load_level_list -> setup() fills
+               g_cfg.snd_zober / zvukovy_subor / ...).  Mirrors SI35.PAS:
+               the sound table is built after do_fatal_restart's CONFIG load.
+               Doing this in engine_init() (before the CONFIG exists) decoded
+               every slot as "NOSOUND", so object-pickup (pust(1)->ZTUK) was
+               silent.  See handover.md object-pickup sound fix. */
+            LoadSounds();
             /* Load the animation sprite sheet (GANIM from g_level_dat) into
                anim^ -- mirrors SI35.PAS do_fatal_restart's "nahra animovane
                obrazky" block.  Runs ONCE, right after load_basic_config so
@@ -4248,6 +4397,18 @@ void engine_step(void)
                start navigation (choice_init). Faithful port of GAME.INC. */
         show_intro_page();
         choice_init();
+        /* SI35.PAS main loop: on (re)displaying the intro menu -- i.e. right
+           after a datadisk is loaded and the boot menu appears -- play the
+           intro sound: reload_sound(5,zvukovy_subor,snd_intro); pust(5).
+           Slot 5 is the SAME slot the level-start sound (snd_start) uses,
+           but the two never overlap: the intro sound plays while the boot
+           menu idles, and cc_game_reset() overwrites slot 5 with snd_start
+           only when a level is actually started.  Guarded on a configured
+           block so an unconfigured [SNDINTRO] never clobbers playback. */
+        if (g_cfg.snd_intro[0]) {
+            reload_sound(5, g_cfg.zvukovy_subor, g_cfg.snd_intro);
+            pust(5);
+        }
         gen++;
         es_state = 11;
         step_in_state = 0;
@@ -4287,7 +4448,7 @@ void engine_step(void)
         }
         break;
 
-    case 12: /* level selector -- faithful port of SI35.PAS state 12.
+    case 12: /* level selector -- port of SI35.PAS state 12.
                select_level_init() paints the level list once;
                select_level_step() advances the cursor one key per step.
                On commit: a password-protected level -> state 24, else
@@ -4303,16 +4464,19 @@ void engine_step(void)
            path (state 13 No -> 21) and the overlay paths (40/41/23 -> 21) never
            pass through state 12, so level_loaded_for is left intact there. */
         level_loaded_for = 0;
-        /* TEMP TEST: auto-select level 2 (DOWN on fresh selector, ENTER to
-           commit).  Use the init-once flag rather than a static counter:
-           select_level_init() resets the cursor to level 1 every time a fresh
-           selector starts (sl_init is cleared by select_level_reset()), so a
-           static `down_done` would commit ENTER at level 1 on the SECOND
-           visit.  Reading the flag BEFORE init() runs gives us: fresh ->
-           DOWN (cursor 1->2), then committed visit -> ENTER. */
+        /* Auto-run hook: on a fresh selector, auto-choose level 2 (DOWN)
+           then commit (ENTER).  Use the init-once flag rather than a
+           static counter: select_level_init() resets the cursor to level 1
+           every fresh start (sl_init is cleared by select_level_reset()),
+           so a static counter would commit ENTER at level 1 on the second
+           visit.  Reading the flag before init() gives: fresh -> DOWN
+           (cursor 1->2), then committed visit -> ENTER. */
         if (g_auto_run && !select_level_done()) {
-            if (!select_level_init_done()) g_step_key = 0x5000;  /* DOWN -> level 2 */
-            else            g_step_key = 0x1c0d;   /* commit */
+            /* Auto-run: level 1 has no password, so commit it directly.
+               Levels 2+ are password-protected (their [MENO] is '>'-marked),
+               so this harness stays at level 1 to reach cc_game_reset(). */
+            if (!select_level_init_done()) g_step_key = 0x0000;  /* no nav -- keep cursor at level 1 */
+            else            g_step_key = 0x1c0d;   /* commit level 1 */
         }
         if (!select_level_init_done()) select_level_init();
         select_level_step();
@@ -4320,7 +4484,7 @@ void engine_step(void)
             int r = select_level_result();
             if (r > 0) {
                 char pw[64];
-                /* Phase 10: detect a password-protected level before starting.
+                /* Detect a password-protected level before starting.
                    level_needs_password() reads the level's [MENO] and, if the
                    '>' marker is present, fills pw with the password. */
                 if (level_needs_password((unsigned char)r, pw, sizeof(pw))) {
@@ -4338,7 +4502,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 24: /* password prompt -- faithful port of SI35.PAS state 24.
+    case 24: /* password prompt -- port of SI35.PAS state 24.
                password_init() paints the prompt/field once;
                password_step() reads one key per step. Correct -> briefing
                (state 30); wrong/ESC -> fresh level selector (state 12). */
@@ -4365,7 +4529,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 30: /* objective dialog -- faithful port of SI35.PAS state 30.
+    case 30: /* objective dialog -- port of SI35.PAS state 30.
                briefing_init() paints the objective text once;
                briefing_step() waits for Enter/Space/ESC.  Dismissed ->
                gameplay (state 21).  Levels with no objective text skip. */
@@ -4380,7 +4544,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 40: /* info / help -- faithful port of SI35.PAS state 40.
+    case 40: /* info / help -- port of SI35.PAS state 40.
                info_init() draws the credits + scrolling help;
                info_step() advances one frame per step.  On dismiss return to
                info_ret (10 = main menu, 21 = gameplay). */
@@ -4395,7 +4559,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 41: /* hi-scores -- faithful port of SI35.PAS state 41.
+    case 41: /* hi-scores -- port of SI35.PAS state 41.
                show_hi_score_init() paints the table once;
                show_hi_score_step() waits for Enter/Space/ESC, then returns to
                the intro menu (state 10). */
@@ -4410,7 +4574,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 13: /* quit confirmation -- faithful port of SI35.PAS state 13.
+    case 13: /* quit confirmation -- port of SI35.PAS state 13.
                quit_confirm_init() paints the Yes/No box once;
                quit_confirm_step() advances the cursor.  Yes(quit) -> level
                selector (state 12); No/ESC -> continue gameplay (state 21). */
@@ -4436,7 +4600,7 @@ void engine_step(void)
         step_in_state = 0;
         break;
 
-    case 21: /* gameplay -- faithful port of SI35.PAS state 21.
+    case 21: /* gameplay -- port of SI35.PAS state 21.
                Exactly one frame per engine_step. On a normal keypress the
                engine runs hra_step (the arcade/maze simulation) then
                vid_present and STAYS in state 21; it only leaves on level
@@ -4615,6 +4779,14 @@ void engine_step(void)
         acc_step();
         if (acc_done_flag) {
             if (acc_last) {
+                /* DOS LOAD235.PAS accomplished (last-level branch): play the
+                   "theend" block as the terminal ending plays (after the
+                   dialog key, alongside the outro GIF).  `succes` was already
+                   fired by accomplished() when the level was won. */
+                if (sound_enabled() && g_cfg.snd_theend[0]) {
+                    reload_sound(3, g_cfg.zvukovy_subor, g_cfg.snd_theend);
+                    pust(3);
+                }
                 es_state = 10;                    /* last level -> ending menu */
             } else {
                 g_old_level++;                    /* inc(old_level) */
@@ -4645,7 +4817,7 @@ void engine_step(void)
     }
 
     case 23: {
-        /* Phase 9: inventory / pause overlay -- faithful port of SI35.PAS
+        /* inventory / pause overlay -- port of SI35.PAS
            state 23.  Two sub-phases selected by a flag:
              * pp_pending : an item-activation [TEXT] dialog was queued by
                menu_init/menu_step (a direct-use 'V' object, or a committed
@@ -4728,14 +4900,24 @@ void engine_step(void)
 /*                                                                     */
 /* In the FPC build this role belongs to the SI35.PAS program body,     */
 /* which calls the C host_main(). Here -- the pure C-C engine --        */
-/* engine.c IS the program, so it provides main() and drives the same   */
-/* C host. host_engine.c owns the run loop; main() just hands control   */
-/* to it.                                                               */
+/* engine.c CAN BE the program: compiled standalone (build/build_      */
+/* engine_c.sh) main() is provided below and drives the same C host.    */
+/* host_engine.c owns the run loop; main() just hands control to it.   */
+/*                                                                     */
+/* When engine.c is linked INTO the merged single-process app, the      */
+/* front-end (siriel_window.c) owns main() instead; build_merged.sh     */
+/* compiles engine.c with -DSIRIEL_NO_MAIN to omit this entry point.    */
 /* --------------------------------------------------------------------- */
 int host_main(void);   /* declared external in host_engine.c */
 
+/* When compiled as part of the merged single-process app
+ * (build/build_merged.sh compiles with -DSIRIEL_NO_MAIN) the front-end
+ * (siriel_window.c) owns main(); here we provide none. In the standalone
+ * headless build (build/build_engine_c.sh) main() IS provided below. */
+#ifndef SIRIEL_NO_MAIN
 int main(void)
 {
     return host_main();
 }
+#endif
 

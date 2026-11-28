@@ -1,7 +1,7 @@
 /* =====================================================================
- * menu.c  -  faithful C port of the Siriel 3.5 INTRO MENU (GAME.INC).
+ * menu.c  -  C re-implementation of the Siriel 3.5 INTRO MENU (GAME.INC).
  *
- * This is Phase D of the C-C engine.  It ports, line by line, the two
+ * It ports, line by line, the two
  * procedures that draw and drive the boot intro menu:
  *
  *   show_intro_page   -- builds me^.dat[1..pocet] from GAME.INC and paints
@@ -14,10 +14,10 @@
  *   choice_result     -- 0 = ESC, else the 1-based selected index.
  *
  * The real raster engine (JxGRAF printc / print_zoom_shadow) is NOT ported
- * yet -- the migration strategy allows the skeleton to render the menu with
+ * yet -- the skeleton renders the menu with
  * the tiny 5x7 font in fb_draw.h (plus a block cursor box) instead.  The
  * menu STRUCTURE (items, positions, DOS key words, navigation rules) is a
- * faithful translation of GAME.INC, so the observable menu behaviour
+ * translation of GAME.INC, so the observable menu behaviour
  * matches the original.
  *
  * The menu lives in the SAME global state the engine observes (siriel.h):
@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include "siriel.h"
 #include "fb_draw.h"
+#include "sound.h"
 
 /* engine_last_key(): the pending DOS key word this tick (engine.c).  Canned
  * by choice_step() exactly as GAME.INC's choice_step reads kkey2. */
@@ -151,8 +152,10 @@ static void hi_it(int x, int y, const char *meno)
     print_zoom_shadow(x, y, meno, 12, 2, 2, 3, 3, 0);
 }
 
-/* si_pust() -- sound effect stub (the C-C engine has no sound). */
-static void si_pust(void) {}
+/* si_pust() -- MENU.C navigation sound.  GAME.INC choice_step plays
+   pust(0) (slot 0 = snd_credit, e.g. ZCREDITS) on every up/down move of the
+   intro-menu cursor.  The C-C engine drives it through the real sound
+   subsystem now (sound.h). */
 
 /* --------------------------------------------------------------------- */
 /* choice_init  (GAME.INC choice_init)                                   */
@@ -229,9 +232,10 @@ void choice_step(void)
         /* norm_it(me^.dat[ch_sel]); -- redraw the item as normal (color 9)
          * BEFORE navigating, exactly as the Pascal does. */
         norm_it(me.dat[ch_sel].meno, me.dat[ch_sel].x, me.dat[ch_sel].y);
-        /* case k of $4800,$4b00: dec(ch_sel);  $4d00,$5000: inc(ch_sel); */
-        if ((k == 0x4800 || k == 0x4b00) && ch_sel > 1) { si_pust(); ch_sel--; }
-        else if ((k == 0x4d00 || k == 0x5000) && ch_sel < me.pocet) { si_pust(); ch_sel++; }
+        /* case k of $4800,$4b00: dec(ch_sel);  $4d00,$5000: inc(ch_sel);
+           GAME.INC plays pust(0) (snd_credit) on each move. */
+        if ((k == 0x4800 || k == 0x4b00) && ch_sel > 1) { pust(0); ch_sel--; }
+        else if ((k == 0x4d00 || k == 0x5000) && ch_sel < me.pocet) { pust(0); ch_sel++; }
         /* hotkey jump: if this key matches any item, jump to it (k:=Enter) */
         for (f = 1; f <= (int)me.pocet; f++) {
             if (k == me.dat[f].k) { ch_sel = (unsigned char)f; k = 0x1c0d; break; }
@@ -239,8 +243,10 @@ void choice_step(void)
     }
     ch_lastkey = k;
 
-    /* commit on ESC / Enter / Space */
-    if (k == 0x011b || k == 0x1c0d || k == 0x3920) ch_done = 1;
+    /* commit on ESC / Enter / Space.  GAME.INC plays pust(1) (snd_zober,
+       e.g. ZTUK) once when the choice loop exits -- the "item selected"
+       sound.  ch_done gates subsequent steps, so this fires exactly once. */
+    if (k == 0x011b || k == 0x1c0d || k == 0x3920) { ch_done = 1; pust(1); }
 
     /* Present the updated back buffer (panak moved / item re-drawn) to
      * frame_rgb so the window sees the new menu position each tick. */

@@ -54,6 +54,23 @@ $CC -O2 -I"$C" -c "$C/load235.c"     -o "$OUT/load235.o"   # load data disk
 $CC -O2 -I"$C" -c "$C/menu.c"         -o "$OUT/menu.o"     # intro menu
 $CC -O2 -I"$C" -c "$C/game_menu.c"    -o "$OUT/game_menu.o" # menu-driven run-loop states
 $CC -O2 -I"$C" -c "$C/flic.c"         -o "$OUT/flic.o"    # FLI/FLC decoder (intro animation)
+
+# SOUND: re-implementation of the SMIX/P$JXZVUK subsystem on ALSA.  The data
+# format is unchanged (raw 8-bit PCM, Caesar+2, native 22025 Hz) so no
+# resampling is needed.  Compiled with -DHAS_ALSA and linked against
+# -lasound -lpthread only when ALSA is present; otherwise sound.c still
+# compiles (all ALSA paths are behind #ifdef HAS_ALSA) and degrades to
+# silent no-ops, so the engine builds everywhere.
+SOUND_CFLAGS=""; SOUND_LIBS=""
+if pkg-config --exists alsa 2>/dev/null; then
+    SOUND_CFLAGS="-DHAS_ALSA"
+    SOUND_LIBS="-lasound -lpthread"
+    echo "sound: ALSA detected -> enabled"
+else
+    echo "sound: ALSA not found -> silent no-op build"
+fi
+$CC -O2 -I"$C" $SOUND_CFLAGS -c "$C/sound.c" -o "$OUT/sound.o"
+
 $CC -O2 -I"$C" -c "$C/engine.c"       -o "$OUT/engine.o" # engine core
 
 echo "=== exported engine_* symbols in engine.o ==="
@@ -62,8 +79,9 @@ nm "$OUT/engine.o" | grep -E 'T P\$SIRIEL3_\$\_|B U\$VIDBASE_\$\_' || true
 echo "=== link -> out/cdrv_engine_cc ==="
 $CC -O2 -I"$C" \
     "$OUT/fb_shm.o" "$OUT/crash_handler.o" "$OUT/host_engine.o" \
-    "$OUT/datx.o" "$OUT/load235.o" "$OUT/menu.o" "$OUT/game_menu.o" "$OUT/flic.o" "$OUT/engine.o" \
-    -o "$OUT/cdrv_engine_cc" $LDLIBS
+    "$OUT/datx.o" "$OUT/load235.o" "$OUT/menu.o" "$OUT/game_menu.o" "$OUT/flic.o" \
+    "$OUT/sound.o" "$OUT/engine.o" \
+    -o "$OUT/cdrv_engine_cc" $LDLIBS $SOUND_LIBS
 echo "link_exit=$?"
 [ -x "$OUT/cdrv_engine_cc" ] || { echo "ERROR: cdrv_engine_cc not produced"; exit 1; }
 
