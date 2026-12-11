@@ -53,7 +53,22 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      # Fail fast with a clear message before the (slow) build: the DAT
+      # location pointer file and the DATs it names must be in the checkout.
+      - name: Check data prerequisites
+        run: |
+          set -euo pipefail
+          test -f data_dir || {
+            echo "::error::data_dir pointer file is missing from the repo root."
+            echo "Commit it (one line: the DAT directory relative to the repo root, e.g. siriel-3.5-dos/BIN)."
+            exit 1;
+          }
+          DAT_DIR="$(grep -v '^[[:space:]]*#' data_dir | head -1 | tr -d '[:space:]')"
+          test -f "$DAT_DIR/MAIN.DAT" || { echo "::error::$DAT_DIR/MAIN.DAT missing"; exit 1; }
+          test -f "$DAT_DIR/SIRIEL35.DAT" || { echo "::error::$DAT_DIR/SIRIEL35.DAT missing"; exit 1; }
+          echo "DAT dir: $DAT_DIR (MAIN.DAT + SIRIEL35.DAT present)"
 
       # Toolchain mirrors siriel-embedded/rust-toolchain.toml: stable +
       # rust-src + the bare-metal RISC-V target. build-std (core/alloc) is
@@ -73,7 +88,7 @@ jobs:
 
       - name: Cache espflash
         id: cache-espflash
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/espflash
           key: espflash-4.6.0-${{ runner.os }}
@@ -112,7 +127,7 @@ jobs:
              siriel-embedded/pages/siriel-flash.toml \
              siriel-embedded/pages/flash-readme.md site/
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
@@ -125,4 +140,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
