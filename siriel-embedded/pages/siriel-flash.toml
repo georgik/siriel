@@ -1,0 +1,45 @@
+# ============================================================================
+# ESP Launchpad — Minimal Launchpad flash config: Siriel 3.5 on ESP32-S31
+# ============================================================================
+# One-click browser flashing (Web Serial) of the Siriel 3.5 engine firmware
+# for the ESP32-S31 Korvo-1 board (800x480 RGB LCD + USB keyboard).
+#
+# Open:
+#   https://espressif.github.io/esp-launchpad/minimal-launchpad/?flashConfigURL=https://georgik.github.io/siriel/siriel-flash.toml
+#
+# The image URLs below are STABLE — the CI workflow
+# (.github/workflows/deploy-s31-launchpad.yml) refreshes the binaries behind
+# them on every push to main that touches the engine.
+#
+# Flash layout (ESP32-S31):
+#   0x02000   bootloader        (S31 boots from 0x2000, NOT 0x0)
+#   0x08000   partition table   (app/factory @ 0x10000)
+#   0x10000   app               (Siriel engine firmware)
+#   0x400000  data              (MAIN.DAT + SIRIEL35.DAT partition image —
+#                                the game assets; needed on a fresh board)
+# ============================================================================
+
+esp_toml_version = 1.0
+
+supported_apps = ["Siriel-3.5-S31"]
+
+# Multipart flashing: the firmware is a set of parts at fixed addresses.
+multipart = true
+
+# Target chip — must match the image.<chip> key below. esptool-js (used by
+# ESP Launchpad) supports esp32s31.
+chip = "esp32s31"
+
+# NOTE: the app-name table key is QUOTED because it contains dots (a bare
+# TOML key would be parsed as nested tables).
+["Siriel-3.5-S31"]
+readme.text = "https://georgik.github.io/siriel/flash-readme.md"
+console_baudrate = 115200
+
+image.esp32s31.parts = [
+    "https://georgik.github.io/siriel/images/bootloader.bin",
+    "https://georgik.github.io/siriel/images/partition-table.bin",
+    "https://georgik.github.io/siriel/images/app.bin",
+    "https://georgik.github.io/siriel/images/data.bin",
+]
+image.esp32s31.addresses = ["0x2000", "0x8000", "0x10000", "0x400000"]
