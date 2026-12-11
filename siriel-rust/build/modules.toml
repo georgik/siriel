@@ -1,0 +1,5 @@
+# Full-RUST parity build: every switchable module is the Rust port.
+# engine + crash_handler are the Rust run-loop port: engine_globals.rs defines
+# the engine.c-owned flat globals, engine_cc.rs the run-loop/fb_expand. The
+# all-C parity baseline (verify_parity.sh ALLC="") still compiles engine.c.
+rust = ["sound","datx","flic","menu","load235","game_menu_quit","game_menu_briefing","game_menu_info","game_menu_show_hi_score","game_menu_password","game_menu_select_level","game_menu_inventory","engine_cc","siriel_core","engine","crash_handler"]
