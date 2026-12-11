@@ -20,6 +20,11 @@ name: Build siriel-embedded (ESP32-S31) + deploy Launchpad page
 # bootloader + partition table + app at their offsets; the individual parts
 # are extracted from it with dd.
 #
+# IMPORTANT: every save-image call passes --flash-size 16mb. The app image
+# header encodes the flash size and the bootloader caches it as the ROM-side
+# chip size; espflash's default (4MB) makes the data partition at 0x400000
+# unreadable (IoError → DATs MISSING → black screen).
+#
 # PREREQUISITES (must be committed for CI to build):
 #   * data_dir                     — repo-root pointer file naming the DAT
 #                                    directory (siriel-3.5-dos/BIN)
@@ -104,10 +109,16 @@ jobs:
           ELF=target/riscv32imafc-unknown-none-elf/release/siriel-embedded
           mkdir -p ../site/images
           # App image (ESP-IDF format, 0xE9 header) — espflash only.
-          espflash save-image --chip esp32s31 "$ELF" ../site/images/app.bin
+          # --flash-size is MANDATORY: the app image header encodes the
+          # flash size, and the bootloader caches it as the ROM-side chip
+          # size. Without it espflash defaults to 4MB, so reads at/above
+          # 0x400000 (the data partition) fail with IoError and the DATs
+          # go MISSING. The Korvo-1 has a 16MB chip.
+          espflash save-image --chip esp32s31 --flash-size 16mb "$ELF" ../site/images/app.bin
           # Merged image: bootloader@0x2000 + partition table@0x8000 +
           # app@0x10000 (also published as a single-file recovery image).
-          espflash save-image --chip esp32s31 --merge "$ELF" ../site/images/siriel-merged.bin
+          # Same --flash-size requirement; the merged image grows to 16MB.
+          espflash save-image --chip esp32s31 --flash-size 16mb --merge "$ELF" ../site/images/siriel-merged.bin
           # Individual parts for the fast multipart web flash (extracted
           # from the merged image; slot-sized, 0xFF padding is harmless).
           dd if=../site/images/siriel-merged.bin of=../site/images/bootloader.bin \
