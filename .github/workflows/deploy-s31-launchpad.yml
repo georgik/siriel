@@ -1,0 +1,128 @@
+name: Build siriel-embedded (ESP32-S31) + deploy Launchpad page
+
+# Builds the no_std Siriel engine firmware for the ESP32-S31 Korvo-1 board,
+# generates the flashable images, and publishes them — plus a Minimal
+# Launchpad flash config — to GitHub Pages, so anyone with a board can flash
+# it from the browser (Web Serial) via Espressif's ESP Launchpad:
+#
+#   https://espressif.github.io/esp-launchpad/minimal-launchpad/?flashConfigURL=https://georgik.github.io/siriel/siriel-flash.toml
+#
+# Image layout (matches espbrew/espflash for the S31 — verified 2026-12-11):
+#   0x02000  bootloader        (S31 boots from 0x2000, NOT 0x0)
+#   0x08000  partition table   (app/factory @ 0x10000)
+#   0x10000  app               (Siriel engine firmware)
+#   0x400000 data              (MAIN.DAT + SIRIEL35.DAT partition image)
+#
+# The app image can ONLY be built by espflash: esptool.py's elf2image
+# rejects the esp-hal ELF ("Segment ... lands in same 64 KB flash mapping"),
+# so CI installs espflash 4.6.0 (crates.io; the S31 target + bootloader are
+# bundled with it). The merged image (save-image --merge) carries
+# bootloader + partition table + app at their offsets; the individual parts
+# are extracted from it with dd.
+#
+# PREREQUISITES (must be committed for CI to build):
+#   * data_dir                     — repo-root pointer file naming the DAT
+#                                    directory (siriel-3.5-dos/BIN)
+#   * siriel-embedded/rust-toolchain.toml
+#   * siriel-embedded/siriel-psram.x   (build.rs link-arg target)
+# Enable GitHub Pages for the repo with source = "GitHub Actions" once.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "siriel-embedded/**"
+      - "siriel-rust/**"
+      - "siriel-3.5-dos/BIN/**"
+      - "data_dir"
+      - ".github/workflows/deploy-s31-launchpad.yml"
+  workflow_dispatch:
+
+# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one concurrent deployment; never cancel an in-progress Pages deploy.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Toolchain mirrors siriel-embedded/rust-toolchain.toml: stable +
+      # rust-src + the bare-metal RISC-V target. build-std (core/alloc) is
+      # configured in .cargo/config.toml.
+      - name: Install Rust toolchain (ESP32-S31 bare-metal target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imafc-unknown-none-elf
+          components: rust-src
+
+      - name: Build firmware (release)
+        working-directory: siriel-embedded
+        run: cargo build --release
+        # build.rs regenerates siriel-data.bin (the 2 MB data-partition
+        # image) from the DATs named by the repo-root `data_dir` pointer
+        # file — currently siriel-3.5-dos/BIN (the original DOS distribution).
+
+      - name: Cache espflash
+        id: cache-espflash
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/espflash
+          key: espflash-4.6.0-${{ runner.os }}
+
+      - name: Install espflash (image generator)
+        if: steps.cache-espflash.outputs.cache-hit != 'true'
+        run: cargo install espflash --version 4.6.0 --locked
+
+      - name: Generate flash images
+        working-directory: siriel-embedded
+        run: |
+          set -euo pipefail
+          ELF=target/riscv32imafc-unknown-none-elf/release/siriel-embedded
+          mkdir -p ../site/images
+          # App image (ESP-IDF format, 0xE9 header) — espflash only.
+          espflash save-image --chip esp32s31 "$ELF" ../site/images/app.bin
+          # Merged image: bootloader@0x2000 + partition table@0x8000 +
+          # app@0x10000 (also published as a single-file recovery image).
+          espflash save-image --chip esp32s31 --merge "$ELF" ../site/images/siriel-merged.bin
+          # Individual parts for the fast multipart web flash (extracted
+          # from the merged image; slot-sized, 0xFF padding is harmless).
+          dd if=../site/images/siriel-merged.bin of=../site/images/bootloader.bin \
+             bs=4096 skip=2 count=6 status=none        # 0x2000, 24 KB slot
+          dd if=../site/images/siriel-merged.bin of=../site/images/partition-table.bin \
+             bs=4096 skip=8 count=1 status=none        # 0x8000, 4 KB slot
+          # Game data partition image (built by build.rs from the `data_dir` DATs).
+          cp siriel-data.bin ../site/images/data.bin
+          (cd ../site/images && sha256sum *.bin > SHA256SUMS)
+          ls -la ../site/images/
+
+      - name: Assemble Pages site
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          cp siriel-embedded/pages/index.html \
+             siriel-embedded/pages/siriel-flash.toml \
+             siriel-embedded/pages/flash-readme.md site/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
