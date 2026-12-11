@@ -4,5 +4,6 @@ siriel-macroquad/dist/
 target/
 Cargo.lock
 wiki/
+*.bak
 
 
