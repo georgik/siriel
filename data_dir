@@ -1,0 +1,14 @@
+# Siriel data-directory pointer — the SINGLE source of truth for where the
+# game's .DAT files live (MAIN.DAT, SIRIEL35.DAT, ...).
+#
+# The path below is relative to this file's directory (the repo root).
+# Consumers:
+#   * siriel-embedded/build.rs        — builds the flash DATA-partition image
+#   * siriel-embedded/verify_data_partition.sh
+#   * siriel-rust/wasm/build.sh       — symlinks DATs into the served dir
+#   * siriel-rust/src/modules/gifdat.rs host tests (hardcoded to the same
+#     original BIN layout — update that include_bytes path if this moves)
+#
+# To move the storage location, edit ONLY this file (or override per-build
+# with $SIRIEL_DATA_DIR).
+siriel-3.5-dos/BIN
