@@ -1,0 +1,222 @@
+[package]
+name = "siriel-rust"
+version = "0.1.0"
+edition = "2021"
+description = "Iterative C -> Rust port of the Siriel 3.5 clean-C engine (siriel-c sibling)."
+publish = false
+
+# `cargo run` without --bin defaults to the Raylib windowed driver (visual
+# verification) — the headless `siriel-rust` bin is still reachable via
+# `cargo run --bin siriel-rust`.
+default-run = "siriel-window"
+
+# ---- features -----------------------------------------------------------
+# The graphics backend is FEATURE-GATED so you can switch the *windowed*
+# driver at build time. The headless `siriel-rust` bin carries NO graphics
+# dependency either way (it is what powers the all-C vs full-RUST parity
+# PPM diffs).
+#
+#   raylib    (default)  native raylib static lib, linked via build.rs
+#                        (third-party submodule -> target/raylib/libraylib.a).
+#   macroquad  external crate (optional dep) windowed driver,
+#                        src/window_macroquad.rs.
+#
+# They are mutually exclusive in intent (pick one backend):
+#   cargo run                               -> raylib  (default)
+#   cargo run --no-default-features --features macroquad \
+#           --bin siriel-window-mq         -> macroquad
+[features]
+default = ["raylib"]
+raylib = []
+# no_std / bare-metal proof build (ESP32-S3 — see wiki/51-no_std-esp32-analysis.md).
+# Enables the `no_std_proof` bin (a #![no_std] compile-check of the Tier 1 engine
+# core for a bare-metal target) and gates the few std-only seams (load235's
+# SIRIEL3.CFG read) out of the engine. NEVER enable this for the desktop
+# raylib / macroquad / headless drivers — they need std. Proof build:
+#   cargo check --bin no_std_proof --target thumbv7em-none-eabihf \
+#       --no-default-features --features no_std
+no_std = []
+macroquad = [
+    "dep:macroquad",
+    "dep:wasm-bindgen",
+    # Only needed on the wasm32 target: the browser DAT loader in
+    # src/modules/datx.rs fetches the Siriel *.DAT files from the server and
+    # caches them so the synchronous engine reads work. See wiki/50-wasm-build.md.
+    "dep:web-sys",
+    "dep:js-sys",
+    "dep:wasm-bindgen-futures",
+    # Prints the real Rust panic message to the browser console (otherwise a
+    # wasm trap just shows as an opaque "RuntimeError: unreachable").
+    "dep:console_error_panic_hook",
+]
+console_error_panic_hook = []
+
+# macroquad is OPTIONAL so the default (raylib) and headless builds stay free
+# of it and keep building offline. It is only compiled/linked when the
+# `macroquad` feature is enabled (see the siriel-window-mq bin below).
+[dependencies]
+macroquad = { version = "0.4.16", optional = true }
+# Only needed on the wasm target: pulls in the wasm-bindgen runtime so the
+# `clone_ref` intrinsic (emitted by rustc for every String/Vec/Box clone on
+# wasm32) resolves. Without it the wasm-bindgen glue step fails with
+# "failed to find intrinsics to enable `clone_ref`". See wiki/50-wasm-build.md.
+wasm-bindgen = { version = "0.2.130", optional = true }
+# Only needed on the wasm32 target (browser DAT loader in src/modules/datx.rs):
+#   web-sys    : window().fetch() to pull the Siriel *.DAT files from the server
+#   js-sys     : convert the fetched ArrayBuffer into a Vec<u8>
+#   wasm-bindgen-futures : await those Promises from the (async) prefetch loop
+# All three are no-ops off-wasm because they are only enabled by `macroquad`.
+web-sys = { version = "0.3", optional = true, features = [
+    "Window", "Response", "console",
+] }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+
+# ---- library target -----------------------------------------------------
+# The `no_std` engine core as a crate dependency for the embedded app
+# (`../siriel-embedded`). With `feature = "no_std"` the lib exposes the Tier 1
+# engine subset under `siriel_rust::modules` (see src/lib.rs). Without the
+# feature (desktop / wasm drivers) the lib is intentionally EMPTY so the
+# bin-side module trees and the parity builds are untouched.
+[lib]
+name = "siriel_rust"
+path = "src/lib.rs"
+
+[[bin]]
+name = "siriel-rust"
+path = "src/main.rs"
+
+# Raylib windowed driver — same 100% C engine, but the window/input/render
+# layer is Rust. See src/window.rs. Built only when the `raylib` feature is
+# enabled (required-features).
+[[bin]]
+name = "siriel-window"
+path = "src/window.rs"
+required-features = ["raylib"]
+
+# Macroquad windowed driver — same 100% C engine, window/input/render layer
+# in Rust via macroquad. See src/window_macroquad.rs. Built only when the
+# `macroquad` feature is enabled (required-features).
+[[bin]]
+name = "siriel-window-mq"
+path = "src/window_macroquad.rs"
+required-features = ["macroquad"]
+
+# no_std / bare-metal compile proof (ESP32-S3 — wiki/51-no_std-esp32-analysis.md).
+# A #![no_std] bin that type-checks the Tier 1 engine core for a bare-metal
+# target. Built ONLY when the `no_std` feature is on (required-features), so
+# the default desktop build never compiles it. Check with:
+#   cargo check --bin no_std_proof --target thumbv7em-none-eabihf \
+#       --no-default-features --features no_std
+[[bin]]
+name = "no_std_proof"
+path = "src/no_std_proof.rs"
+required-features = ["no_std"]
+
+[[bin]]
+name = "esc_test"
+path = "bins/esc_test.rs"
+
+[[bin]]
+name = "esc_test2"
+path = "bins/esc_test2.rs"
+
+[[bin]]
+name = "esc_test3"
+path = "bins/esc_test3.rs"
+
+[[bin]]
+name = "esc_test4"
+path = "bins/esc_test4.rs"
+
+[[bin]]
+name = "esc_test5"
+path = "bins/esc_test5.rs"
+
+[[bin]]
+name = "datx_selftest"
+path = "bins/datx_selftest.rs"
+
+[[bin]]
+name = "lf_selftest"
+path = "bins/lf_selftest.rs"
+
+[[bin]]
+name = "flic_selftest"
+path = "bins/flic_selftest.rs"
+
+[[bin]]
+name = "esc_quit_check"
+path = "bins/esc_quit_check.rs"
+
+[[bin]]
+name = "info_check"
+path = "bins/info_check.rs"
+
+[[bin]]
+name = "hi_score_check"
+path = "bins/hi_score_check.rs"
+
+[[bin]]
+name = "password_check"
+path = "bins/password_check.rs"
+
+[[bin]]
+name = "select_level_check"
+path = "bins/select_level_check.rs"
+
+[[bin]]
+name = "inventory_check"
+path = "bins/inventory_check.rs"
+
+[[bin]]
+name = "gtext_probe"
+path = "bins/gtext_probe.rs"
+
+[[bin]]
+name = "acc_check"
+path = "bins/acc_check.rs"
+
+[[bin]]
+name = "use_vec_check"
+path = "bins/use_vec_check.rs"
+
+[[bin]]
+name = "movement_check"
+path = "bins/movement_check.rs"
+
+[profile.dev]
+# Keep the ref-lib + Rust fast to compile between iterations.
+opt-level = 0
+debug = 1
+
+[profile.release]
+opt-level = 2   # 3 is fine too; 2 builds noticeably faster for iteration.
+
+# The build script sets `#[cfg(rust_<mod>)]` dynamically per module, so the
+# compiler warns "unexpected cfg condition name". Allow it here — a newly
+# ported module will not spam warnings. Canonical alternative: emit
+# `cargo::rustc-check-cfg=cfg(rust_<mod>)` from build.rs per module.
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
+
+# Inherent to porting 100% C code behind an FFI ABI -- silenced crate-wide so
+# `cargo build` (every bin) is warning-free:
+#   * private_interfaces      : C types stay module-private while the FFI fn
+#                               exposing them is pub(crate).
+#   * non_upper_case_globals  : C uses UPPER_CASE globals (scroll_posuv, ...).
+#   * non_snake_case          : C uses mixedCase names (pA, pB, P1x, ...).
+#   * static_mut_refs         : the C-port pattern reads/writes `static mut`
+#                               globals via ptr::addr_of!-derived refs.
+#   * linker_messages         : macOS ld reduces alignment of a large
+#                               __DATA,__common section from the C ref-lib;
+#                               benign, appears in every bin link (all-C and
+#                               full-RUST alike).
+private_interfaces = "allow"
+non_upper_case_globals = "allow"
+non_snake_case = "allow"
+static_mut_refs = "allow"
+linker_messages = "allow"
+
+[target.wasm32-unknown-unknown.dependencies]
+console_error_panic_hook = { version = "0.1.7", optional = true }

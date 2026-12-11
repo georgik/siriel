@@ -3,5 +3,6 @@ SCORE.DAT
 siriel-macroquad/dist/
 target/
 Cargo.lock
+wiki/
 
 
